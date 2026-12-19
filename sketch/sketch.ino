@@ -7,6 +7,13 @@
 #include "scs_bus.h"
 #include "qmi8658.h"
 #include "uart_fifo.h"
+#include "tof_sensor.h"
+#include "ip_matrix.h"
+
+// The UNO Q core reinitializes this UART on each negotiated speed change.
+void duckEnableRouterFifo() {
+  enableUartFifo(reinterpret_cast<USART_TypeDef*>(DT_REG_ADDR(ARDUINO_ROUTER_PHANDLE)));
+}
 
 Motor motors[NUM_MOTORS];
 struct k_mutex motorsMu;
@@ -20,12 +27,15 @@ K_THREAD_STACK_DEFINE(imuStack, 4096);
 K_THREAD_STACK_DEFINE(bridgeStack, 4096);
 static struct k_thread controlThread, reportThread, imuThread, bridgeThread;
 static StatePacket snapshot = {};
+static ServoReplyDetail replyDetailSnapshot = {};
+static bool sendReplyDetail = false;
 static RawPacket rawSnapshot = {};
 static bool rawSnapshotEveryTick = false;
 static DiagnosticPacket diagnosticSnapshot = {};
 static VoltagePacket voltageSnapshot = {};
 static atomic_t bridgeReady = ATOMIC_INIT(0), bridgeStage = ATOMIC_INIT(0);
 static atomic_t bridgeAttempts = ATOMIC_INIT(0), bridgeFailures = ATOMIC_INIT(0);
+static atomic_t registeredSession = ATOMIC_INIT(-1);
 static atomic_t notifyDrops = ATOMIC_INIT(0), bridgeReconnects = ATOMIC_INIT(0);
 static atomic_t bridgeReadyUs = ATOMIC_INIT(0);
 static atomic_t lastHostRxUs = ATOMIC_INIT(0);
@@ -35,7 +45,7 @@ static bool pending = false;
 static uint32_t invalidCommands = 0, reportDrops = 0;
 
 static HostBusMode hostMode = HOST_NORMAL;
-static CalPacket pendingCal = {};
+static CalPositionsPacket pendingCal = {};
 static bool calPending = false;
 static CalReplyPacket calReply = {};
 static bool calReplyReady = false;
@@ -45,6 +55,10 @@ static uint32_t calNextUs = 0, calSeq = 0;
 static constexpr uint8_t CAL_MID_REPEATS = 5;
 static constexpr uint32_t CAL_MID_INTERVAL_US = 10000;
 static constexpr uint32_t CAL_MID_SETTLE_US = 100000;
+static constexpr uint32_t CAL_BATCH_INTERVAL_US = 100000;
+static CalPositionsPacket calBatch = {};
+static uint8_t calBatchIndex = 0;
+static uint32_t calBatchNextUs = 0;
 static ServoPacket pendingServo = {};
 static bool servoPending = false;
 static ServoReplyPacket servoReply = {};
@@ -61,33 +75,57 @@ static ImuSnapshot readImuSnapshot() {
   return out;
 }
 
+static bool imuAxesAreZero(const ImuSample &sample) {
+  for (unsigned axis = 0; axis < 3; ++axis) {
+    if (sample.accRaw[axis] != 0 || sample.gyroRaw[axis] != 0) return false;
+  }
+  return true;
+}
+
 static void imuTask(void*, void*, void*) {
   ImuSnapshot out = {};
   uint32_t deadline = micros(), previousSampleUs = 0, nextInitUs = 0;
-  unsigned failedReads = 0;
+  constexpr unsigned ZERO_FRAME_LIMIT = 10, RECOVERY_GOOD_FRAMES = 3;
+  unsigned failedReads = 0, zeroFrames = 0, goodFramesNeeded = 0;
   bool configured = false;
   for (;;) {
     if (!configured && (int32_t)(micros() - nextInitUs) >= 0) {
       ++out.initAttempts;
       configured = initImu();
-      failedReads = 0;
+      failedReads = zeroFrames = 0;
       deadline = micros();
       previousSampleUs = 0;
       if (!configured) { ++out.errors; nextInitUs = micros() + 1000000u; }
     }
     const uint32_t start = micros();
-    if (configured && updateImu()) {
-      out.sample = imu;
-      out.sampleUs = micros();
-      out.periodUs = previousSampleUs ? out.sampleUs - previousSampleUs : TICK_US;
-      previousSampleUs = out.sampleUs;
-      ++out.seq;
-      failedReads = 0;
-    } else {
-      out.sample.ok = 0;
-      if (configured) {
+    if (configured) {
+      const bool readOk = updateImu();
+      if (readOk && !imuAxesAreZero(imu)) {
+        failedReads = zeroFrames = 0;
+        if (goodFramesNeeded) --goodFramesNeeded;
+        if (!goodFramesNeeded) {
+          out.sample = imu;
+          out.sampleUs = micros();
+          out.periodUs = previousSampleUs ? out.sampleUs - previousSampleUs : TICK_US;
+          previousSampleUs = out.sampleUs;
+          ++out.seq;
+        }
+      } else {
         ++out.errors;
-        if (++failedReads >= 3) {
+        if (goodFramesNeeded) goodFramesNeeded = RECOVERY_GOOD_FRAMES;
+        if (readOk) {
+          // Keep the last good sample and its original timestamp until the fault is confirmed.
+          ++zeroFrames;
+          failedReads = 0;
+        } else {
+          ++failedReads;
+          zeroFrames = 0;
+          out.sample.ok = 0;
+        }
+        if (zeroFrames == ZERO_FRAME_LIMIT || failedReads == 3) {
+          if (zeroFrames == ZERO_FRAME_LIMIT) ++out.zeroResets;
+          out.sample.ok = 0;
+          goodFramesNeeded = RECOVERY_GOOD_FRAMES;
           configured = false;
           qmiAddr = 0;
           nextInitUs = micros() + 1000000u;
@@ -110,6 +148,12 @@ static void imuTask(void*, void*, void*) {
   }
 }
 
+// session() is an atomic counter, so the control thread never waits for serial I/O.
+static bool bridgeSessionReady() {
+  return atomic_get(&bridgeReady) && Bridge.getLinkTransport()->session() ==
+                                     (uint32_t)atomic_get(&registeredSession);
+}
+
 static void receiveCommand(MsgPack::bin_t<uint8_t> bytes) {
   CommandPacket cmd;
   bool valid = bytes.size() == sizeof(cmd);
@@ -121,23 +165,32 @@ static void receiveCommand(MsgPack::bin_t<uint8_t> bytes) {
       valid = valid && isfinite(cmd.target[i]);
   }
   k_mutex_lock(&commandMu, K_FOREVER);
-  if (valid && cmd.mode != DISARM && !atomic_get(&bridgeReady)) valid = false;
+  if (valid && cmd.mode != DISARM && !bridgeSessionReady()) valid = false;
   if (valid) { latest = cmd; pending = true; atomic_set(&lastHostRxUs, micros()); }
   else ++invalidCommands;
   k_mutex_unlock(&commandMu);
 }
 
 static void receiveCal(MsgPack::bin_t<uint8_t> bytes) {
-  CalPacket pkt;
-  bool valid = bytes.size() == sizeof(pkt);
+  CalPositionsPacket request = {};
+  const bool parameterized = bytes.size() == sizeof(request);
+  bool valid = parameterized || bytes.size() == sizeof(CalPacket);
   if (valid) {
-    memcpy(&pkt, bytes.data(), sizeof(pkt));
-    valid = memcmp(pkt.magic, "DQL2", 4) == 0 && pkt.op <= CAL_CENTER_ONE;
+    memcpy(&request, bytes.data(), bytes.size());
+    const CalPacket &pkt = request.command;
+    valid = memcmp(pkt.magic, "DQL2", 4) == 0 &&
+            (parameterized ? pkt.op == CAL_SET_POSITIONS : pkt.op <= CAL_CENTER_ALL);
     if (pkt.op == CAL_CENTER_ONE) valid = valid && pkt.index < NUM_MOTORS;
+    if (pkt.op == CAL_CENTER_ALL || pkt.op == CAL_SET_POSITIONS)
+      valid = valid && pkt.index == CAL_ALL_JOINTS;
+    if (parameterized) {
+      for (unsigned i = 0; i < NUM_MOTORS; ++i)
+        valid = valid && request.positions[i] >= POS_MIN && request.positions[i] <= POS_MAX;
+    }
     if (!atomic_get(&bridgeReady) && pkt.op != CAL_EXIT) valid = false;
   }
   k_mutex_lock(&hostMu, K_FOREVER);
-  if (valid) { pendingCal = pkt; calPending = true; atomic_set(&lastHostRxUs, micros()); }
+  if (valid) { pendingCal = request; calPending = true; atomic_set(&lastHostRxUs, micros()); }
   else {
     k_mutex_lock(&commandMu, K_FOREVER); ++invalidCommands; k_mutex_unlock(&commandMu);
   }
@@ -149,8 +202,15 @@ static void receiveServo(MsgPack::bin_t<uint8_t> bytes) {
   bool valid = bytes.size() == sizeof(pkt);
   if (valid) {
     memcpy(&pkt, bytes.data(), sizeof(pkt));
-    valid = memcmp(pkt.magic, "DQV2", 4) == 0 && pkt.op <= SERVO_SET_PROTECTION_CURRENT && pkt.op != 4;
-    if (pkt.op == SERVO_SET_PROTECTION || pkt.op == SERVO_SET_PROTECTION_CURRENT) {
+    valid = memcmp(pkt.magic, "DQV2", 4) == 0 && pkt.op <= SERVO_INIT_ID_PROTECTION &&
+            pkt.op != 4 && pkt.op != SERVO_APPLY_RUN_GAINS;
+    if (pkt.op >= SERVO_TEST_START && pkt.op <= SERVO_TEST_STOP) {
+      const int32_t offset = servoTestOffsetDeg(pkt.testOffset);
+      valid = valid && motorIndexById(pkt.targetId) >= 0 && pkt.testSession &&
+              !pkt.kp && !pkt.kd && !pkt.reserved &&
+              (pkt.op == SERVO_TEST_MOVE ? offset >= -SERVO_TEST_OFFSET_DEG && offset <= SERVO_TEST_OFFSET_DEG
+                                         : !pkt.testOffset);
+    } else if (pkt.op == SERVO_SET_PROTECTION || pkt.op == SERVO_SET_PROTECTION_CURRENT) {
       valid = valid && pkt.targetId == 0xFE && !pkt.newId && !pkt.kp && !pkt.kd;
       if (pkt.op == SERVO_SET_PROTECTION) {
         valid = valid && !pkt.protectionCurrent &&
@@ -158,15 +218,25 @@ static void receiveServo(MsgPack::bin_t<uint8_t> bytes) {
       } else {
         valid = valid && !pkt.protectionFlags;
       }
+    } else if (pkt.op == SERVO_SET_PROTECTION_SWITCH) {
+      valid = valid && pkt.targetId <= 253 && !pkt.kp && !pkt.kd && !pkt.reserved2 &&
+              (pkt.protectionMask == PROTECTION_VOLTAGE || pkt.protectionMask == PROTECTION_OVERCURRENT) &&
+              (!pkt.protectionFlags || pkt.protectionFlags == pkt.protectionMask);
     } else {
       valid = valid && pkt.targetId <= 253 && !pkt.reserved && !pkt.reserved2;
     }
     if (pkt.op == SERVO_SET_ID) valid = valid && pkt.newId <= 253;
+    if (pkt.op == SERVO_INIT_ID_PROTECTION) valid = valid && !pkt.newId && !pkt.kp && !pkt.kd;
     if (!atomic_get(&bridgeReady) && pkt.op != SERVO_EXIT) valid = false;
   }
   k_mutex_lock(&hostMu, K_FOREVER);
-  if (valid) { pendingServo = pkt; servoPending = true; atomic_set(&lastHostRxUs, micros()); }
-  else {
+  if (valid) {
+    if (!servoPending || pendingServo.op != SERVO_TEST_STOP || pkt.op != SERVO_TEST_MOVE) {
+      pendingServo = pkt;
+      servoPending = true;
+    }
+    atomic_set(&lastHostRxUs, micros());
+  } else {
     k_mutex_lock(&commandMu, K_FOREVER); ++invalidCommands; k_mutex_unlock(&commandMu);
   }
   k_mutex_unlock(&hostMu);
@@ -174,7 +244,7 @@ static void receiveServo(MsgPack::bin_t<uint8_t> bytes) {
 
 static void fillRawPacket(RawPacket &r) {
   memcpy(r.magic, "DQR2", 4);
-  r.mask = servoRxMask;
+  r.mask = (hostMode == HOST_CAL) ? servoCalibrationMask() : servoRxMask;
   k_mutex_lock(&motorsMu, K_FOREVER);
   r.heldMask = calHeldMask;
   for (unsigned i = 0; i < NUM_MOTORS; ++i) {
@@ -193,12 +263,14 @@ static void publishCalReply(uint32_t seq, uint8_t index, bool ok) {
   k_mutex_unlock(&hostMu);
 }
 
-static void applyCalOp(const CalPacket &pkt) {
+static void applyCalOp(const CalPositionsPacket &request) {
+  const CalPacket &pkt = request.command;
   switch (pkt.op) {
     case CAL_ENTER:
       hostMode = HOST_CAL;
       rawNotifyEveryTick = true;
       calIndex = 0xFF;
+      calBatch = {};
       k_mutex_lock(&motorsMu, K_FOREVER);
       calHeldMask = 0;
       k_mutex_unlock(&motorsMu);
@@ -209,15 +281,15 @@ static void applyCalOp(const CalPacket &pkt) {
       hostMode = HOST_NORMAL;
       rawNotifyEveryTick = false;
       calIndex = 0xFF;
+      calBatch = {};
       k_mutex_lock(&motorsMu, K_FOREVER);
       calHeldMask = 0;
       k_mutex_unlock(&motorsMu);
       setTorqueEnable(false);
-      setMouthKpKd();
       break;
     case CAL_CENTER_ONE:
-      if (hostMode != HOST_CAL || calIndex != 0xFF ||
-          (calHeldMask & (1u << pkt.index)) || !(servoRxMask & (1u << pkt.index))) {
+      if (hostMode != HOST_CAL || calIndex != 0xFF || calBatch.command.op ||
+          (calHeldMask & (1u << pkt.index)) || !(servoCalibrationMask() & (1u << pkt.index))) {
         publishCalReply(pkt.seq, pkt.index, false);
         break;
       }
@@ -231,10 +303,54 @@ static void applyCalOp(const CalPacket &pkt) {
       calMidCount = 0;
       calNextUs = micros();
       break;
+    case CAL_CENTER_ALL:
+    case CAL_SET_POSITIONS: {
+      // Stage 1 (CAL_CENTER_ALL -> 2048) accepts out-of-range raw positions so
+      // 0x0B can clear them; Stage 2 (CAL_SET_POSITIONS) requires strict 0..4095
+      // readback proving Stage 1 actually brought every servo in range.
+      const uint16_t present =
+          (pkt.op == CAL_CENTER_ALL) ? servoCalibrationMask() : servoRxMask;
+      if (hostMode != HOST_CAL || calIndex != 0xFF || calBatch.command.op || calHeldMask ||
+          present != (1u << NUM_MOTORS) - 1u) {
+        publishCalReply(pkt.seq, CAL_ALL_JOINTS, false);
+        break;
+      }
+      setTorqueEnable(false);
+      calBatch = request;
+      calBatchIndex = 0;
+      calBatchNextUs = micros() + CAL_BATCH_INTERVAL_US;
+      break;
+    }
   }
 }
 
+static void advanceBatchCalibration() {
+  if (!calBatch.command.op) return;
+  const uint32_t hostRxUs = (uint32_t)atomic_get(&lastHostRxUs);
+  const uint32_t now = micros();
+  if (hostMode != HOST_CAL || !atomic_get(&bridgeReady) ||
+      (uint32_t)(now - hostRxUs) > HOST_HEARTBEAT_US) {
+    calBatch = {};
+    return;
+  }
+  if ((int32_t)(now - calBatchNextUs) < 0) return;
+  if (calBatchIndex == NUM_MOTORS) {
+    publishCalReply(calBatch.command.seq, CAL_ALL_JOINTS, true);
+    calBatch = {};
+    return;
+  }
+  if (!servoCalibrateChecked(MOTOR_IDS[calBatchIndex], calBatch.command.op == CAL_SET_POSITIONS,
+                             calBatch.positions[calBatchIndex])) {
+    publishCalReply(calBatch.command.seq, CAL_ALL_JOINTS, false);
+    calBatch = {};
+    return;
+  }
+  ++calBatchIndex;
+  calBatchNextUs = micros() + CAL_BATCH_INTERVAL_US;
+}
+
 static void advanceCalibration() {
+  advanceBatchCalibration();
   if (hostMode != HOST_CAL || calIndex == 0xFF ||
       (int32_t)(micros() - calNextUs) < 0) return;
   const uint8_t id = MOTOR_IDS[calIndex];
@@ -243,6 +359,15 @@ static void advanceCalibration() {
     ++calMidCount;
     calNextUs = micros() + (calMidCount == CAL_MID_REPEATS
         ? CAL_MID_SETTLE_US : CAL_MID_INTERVAL_US);
+    return;
+  }
+  // Verify 0x0B actually brought the encoder near 2048 before enabling torque,
+  // so a failed write or broken encoder can never violently snap the joint.
+  uint16_t centeredPos = 0;
+  if (!readServoPresent(id, centeredPos) ||
+      centeredPos < CAL_HOLD_POS - 128 || centeredPos > CAL_HOLD_POS + 128) {
+    publishCalReply(calSeq, calIndex, false);
+    calIndex = 0xFF;
     return;
   }
   // Only this servo is loaded. No goals are written for other joints.
@@ -282,14 +407,143 @@ static void advanceServoMid() {
   publishServoReply(reply);
 }
 
-static void applyServoOp(const ServoPacket &pkt) {
+constexpr uint32_t SERVO_TEST_KEEPALIVE_US = 850000;
+constexpr uint8_t SERVO_TEST_IDLE_S = 10;
+constexpr uint32_t SERVO_TEST_IDLE_US = SERVO_TEST_IDLE_S * 1000000u;
+constexpr uint8_t SERVO_TEST_MAX_MISSED_FRAMES = 10;
+struct ServoTest {
+  uint8_t id = 0xFF;
+  uint8_t missedFeedback = 0;
+  uint16_t session = 0, anchor = 0, position = 0, goal = 0;
+  uint32_t keepaliveDeadlineUs = 0, angleDeadlineUs = 0;
+};
+static ServoTest servoTest;
+
+enum class ServoTestStop { None, FeedbackLost, Idle };
+struct StoppedServoTest {
+  uint16_t session = 0;
+  uint8_t id = 0xFF;
+  ServoTestStop reason = ServoTestStop::None;
+};
+static StoppedServoTest stoppedServoTest;
+
+static bool unloadTestServo(uint8_t id) {
+  for (unsigned attempt = 0; attempt < 3; ++attempt) {
+    scsWriteByte(id, ADDR_TORQUE, 0);
+    Serial1.flush();
+    k_msleep(1); // Allow a write status packet to finish before reading the register.
+    uint8_t torque = 0;
+    if (readServoTorque(id, torque) && torque == 0) return true;
+  }
+  return false;
+}
+
+static bool stopServoTest(ServoTestStop reason = ServoTestStop::None) {
+  if (!servoTest.session) return false;
+  const uint8_t id = servoTest.id;
+  stoppedServoTest = {servoTest.session, id, reason};
+  servoTest = {};
+  return unloadTestServo(id);
+}
+
+static void checkServoTestFeedback(uint16_t mask) {
+  if (!servoTest.session) return;
+  if (mask & (1u << motorIndexById(servoTest.id))) {
+    servoTest.missedFeedback = 0;
+  } else if (++servoTest.missedFeedback > SERVO_TEST_MAX_MISSED_FRAMES) {
+    stopServoTest(ServoTestStop::FeedbackLost);
+  }
+}
+
+static void expireServoTest() {
+  if (!servoTest.session) return;
+  const uint32_t now = micros();
+  if (hostMode != HOST_SERVO_DEBUG || !atomic_get(&bridgeReady) ||
+      (int32_t)(now - servoTest.keepaliveDeadlineUs) >= 0) {
+    stopServoTest();
+  } else if ((int32_t)(now - servoTest.angleDeadlineUs) >= 0) {
+    stopServoTest(ServoTestStop::Idle);
+  }
+}
+
+static void advanceServoTest() {
+  expireServoTest();
+  if (!servoTest.session || servoTest.missedFeedback) return;
+  // Limit each 10 ms position update to two encoder counts.
+  int32_t step = (int32_t)servoTest.goal - servoTest.position;
+  if (!step) return;
+  if (step > 2) step = 2;
+  if (step < -2) step = -2;
+  servoTest.position += step;
+  writeSingleGoalRaw(servoTest.id, servoTest.position);
+  Serial1.flush();
+}
+
+static bool applyServoTest(const ServoPacket &pkt, ServoReplyPacket &reply) {
+  if (pkt.op == SERVO_TEST_STOP) {
+    if (hostMode != HOST_SERVO_DEBUG || servoMidId != 0xFF) return false;
+    if (servoTest.session == pkt.testSession && servoTest.id == pkt.targetId) {
+      reply.testTorqueOff = stopServoTest();
+    } else if (!servoTest.session && stoppedServoTest.session == pkt.testSession &&
+               stoppedServoTest.id == pkt.targetId) {
+      reply.testTorqueOff = unloadTestServo(pkt.targetId);
+    }
+    return reply.testTorqueOff;
+  }
+  expireServoTest();
+  const bool same = servoTest.session == pkt.testSession && servoTest.id == pkt.targetId;
+  if (hostMode != HOST_SERVO_DEBUG || servoMidId != 0xFF || !atomic_get(&bridgeReady)) return false;
+  bool renewAngleDeadline = true;
+  if (pkt.op == SERVO_TEST_START) {
+    uint16_t position = 0;
+    if (servoTest.session ||
+        !readServoPresent(pkt.targetId, position, true, SETUP_READ_ATTEMPTS)) return false;
+    stoppedServoTest = {};
+    reply.testFeedbackLimit = SERVO_TEST_MAX_MISSED_FRAMES;
+    reply.testOffsetLimitDeg = SERVO_TEST_OFFSET_DEG;
+    reply.testIdleTimeoutSec = SERVO_TEST_IDLE_S;
+    servoTest.id = pkt.targetId;
+    servoTest.session = pkt.testSession;
+    servoTest.anchor = servoTest.position = servoTest.goal = position;
+    writeSingleGoalRaw(pkt.targetId, position);
+    scsWriteByte(pkt.targetId, ADDR_TORQUE, 1);
+    Serial1.flush();
+  } else {
+    if (!same) {
+      if (stoppedServoTest.session == pkt.testSession && stoppedServoTest.id == pkt.targetId) {
+        if (stoppedServoTest.reason == ServoTestStop::FeedbackLost)
+          reply.testFeedbackLimit = SERVO_TEST_MAX_MISSED_FRAMES;
+        if (stoppedServoTest.reason == ServoTestStop::Idle)
+          reply.testIdleTimeoutSec = SERVO_TEST_IDLE_S;
+      }
+      return false;
+    }
+    const int32_t offset = servoTestOffsetDeg(pkt.testOffset);
+    const uint16_t goal = satPos(servoTest.anchor + (int32_t)(offset / M_A * M_N));
+    renewAngleDeadline = goal != servoTest.goal;
+    servoTest.goal = goal;
+  }
+  const uint32_t now = micros();
+  servoTest.keepaliveDeadlineUs = now + SERVO_TEST_KEEPALIVE_US;
+  if (renewAngleDeadline) servoTest.angleDeadlineUs = now + SERVO_TEST_IDLE_US;
+  reply.rawPos = servoTest.position;
+  return true;
+}
+
+static void applyServoOp(const ServoPacket &pkt, bool torqueEnabled) {
   ServoReplyPacket reply = {};
   memcpy(reply.magic, "DQS3", 4);
   reply.op = pkt.op;
   reply.targetId = pkt.targetId;
   reply.centerPos = SERVO_CENTER_POS;
   reply.ok = 1;
-  if (servoMidId != 0xFF && pkt.op != SERVO_ENTER && pkt.op != SERVO_EXIT) {
+  if (pkt.op >= SERVO_TEST_START && pkt.op <= SERVO_TEST_STOP) {
+    reply.testSession = pkt.testSession;
+    reply.ok = applyServoTest(pkt, reply);
+    publishServoReply(reply);
+    return;
+  }
+  if ((servoMidId != 0xFF || servoTest.session) && pkt.op != SERVO_ENTER && pkt.op != SERVO_EXIT) {
     reply.ok = 0;
     publishServoReply(reply);
     return;
@@ -299,16 +553,16 @@ static void applyServoOp(const ServoPacket &pkt) {
       hostMode = HOST_SERVO_DEBUG;
       rawNotifyEveryTick = true;
       servoMidId = 0xFF;
+      servoTest = {};
       setTorqueEnable(false);
-      setMouthKpKd();
       break;
     case SERVO_EXIT:
       if (hostMode != HOST_SERVO_DEBUG) break;
       hostMode = HOST_NORMAL;
       rawNotifyEveryTick = false;
       servoMidId = 0xFF;
+      servoTest = {};
       setTorqueEnable(false);
-      setMouthKpKd();
       break;
     case SERVO_UNLOCK:
       if (hostMode != HOST_SERVO_DEBUG) { reply.ok = 0; break; }
@@ -340,14 +594,44 @@ static void applyServoOp(const ServoPacket &pkt) {
     }
     case SERVO_SET_PROTECTION:
       if (hostMode != HOST_SERVO_DEBUG) { reply.ok = 0; break; }
-      servoSetProtection(pkt.protectionFlags);
+      servoSetProtection(pkt.targetId, pkt.protectionFlags);
       reply.protectionFlags = pkt.protectionFlags;
       break;
     case SERVO_SET_PROTECTION_CURRENT:
       if (hostMode != HOST_SERVO_DEBUG) { reply.ok = 0; break; }
-      servoSetProtectionCurrent(pkt.protectionCurrent);
+      servoSetProtectionCurrent(pkt.targetId, pkt.protectionCurrent);
       reply.protectionCurrent = pkt.protectionCurrent;
       break;
+    case SERVO_INIT_ID_PROTECTION: {
+      uint8_t flags = 0;
+      uint16_t current = 0;
+      reply.ok = hostMode == HOST_SERVO_DEBUG && !torqueEnabled &&
+                 initServoIdProtection(pkt.targetId, flags, current);
+      reply.protectionFlags = flags;
+      reply.protectionCurrent = current;
+      break;
+    }
+    case SERVO_READ_PROTECTION:
+    case SERVO_SET_PROTECTION_SWITCH: {
+      const bool idleRead = pkt.op == SERVO_READ_PROTECTION && hostMode == HOST_NORMAL && !torqueEnabled;
+      if (hostMode != HOST_SERVO_DEBUG && !idleRead) { reply.ok = 0; break; }
+      uint8_t flags = 0;
+      uint16_t current = 0;
+      const unsigned attempts = hostMode == HOST_SERVO_DEBUG && pkt.op == SERVO_READ_PROTECTION
+                                  ? SETUP_READ_ATTEMPTS : 1;
+      reply.ok = readServoProtection(pkt.targetId, flags, current, attempts);
+      if (reply.ok && pkt.op == SERVO_SET_PROTECTION_SWITCH) {
+        const uint8_t wanted = (flags & ~pkt.protectionMask) | pkt.protectionFlags;
+        if (wanted != flags) {
+          servoSetProtection(pkt.targetId, wanted);
+          k_msleep(10); // Let the last EEPROM write finish before reading it back.
+          reply.ok = readServoProtection(pkt.targetId, flags, current) && flags == wanted;
+        }
+      }
+      reply.protectionFlags = flags;
+      reply.protectionCurrent = current;
+      break;
+    }
     case SERVO_PING:
       if (hostMode != HOST_SERVO_DEBUG) { reply.ok = 0; break; }
       reply.ok = pingServo(pkt.targetId) ? 1 : 0;
@@ -356,8 +640,19 @@ static void applyServoOp(const ServoPacket &pkt) {
       if (hostMode != HOST_SERVO_DEBUG) { reply.ok = 0; break; }
       uint16_t pos = 0;
       uint8_t kp = 0, kd = 0;
-      reply.ok = readServoPresent(pkt.targetId, pos) && readServoGains(pkt.targetId, kp, kd);
-      reply.rawPos = pos;
+      const bool posOk = readServoPresentRaw(pkt.targetId, pos, SETUP_READ_ATTEMPTS);
+      const bool gainsOk = readServoGains(pkt.targetId, kp, kd, ADDR_PERM_KP_KD, SETUP_READ_ATTEMPTS);
+      reply.ok = gainsOk;
+      reply.posUnavailable = posOk ? 0 : 1;
+      reply.rawPos = posOk ? pos : 0;
+      reply.kp = kp; reply.kd = kd;
+      break;
+    }
+    case SERVO_READ_RUN_GAINS: {
+      if (hostMode == HOST_CAL) { reply.ok = 0; break; }
+      uint8_t kp = 0, kd = 0;
+      reply.ok = readServoGains(pkt.targetId, kp, kd, ADDR_TEMP_KP,
+                                hostMode == HOST_SERVO_DEBUG ? SETUP_READ_ATTEMPTS : 1);
       reply.kp = kp; reply.kd = kd;
       break;
     }
@@ -368,19 +663,29 @@ static void applyServoOp(const ServoPacket &pkt) {
   publishServoReply(reply);
 }
 
+static void serviceServoOperation(const ServoPacket *packet, bool torqueEnabled) {
+  if (packet && packet->op == SERVO_TEST_STOP) {
+    applyServoOp(*packet, torqueEnabled);
+    return;
+  }
+  advanceServoTest();
+  if (packet) applyServoOp(*packet, torqueEnabled);
+}
+
 static void controlTask(void*, void*, void*) {
   Serial1.begin(SERVO_BAUD);
   enableUartFifo(reinterpret_cast<USART_TypeDef*>(DT_REG_ADDR(DT_PHANDLE_BY_IDX(DT_PATH(zephyr_user), serials, 0))));
   for (unsigned i=0; i<3; ++i) { setTorqueEnable(false); k_msleep(5); }
-  setMouthKpKd();
+  // Preserve each servo's existing KP/KD, including the mouth.
   // Read temporary KP/KD once at boot (address 50, 2 bytes). Missing IDs stay unset.
   readAllRegisters(ADDR_TEMP_KP, 2); Serial1.flush();
   const uint32_t pdStart=micros();
   while ((uint32_t)(micros()-pdStart)<20000) { parseServoRx(); k_sleep(K_USEC(100)); }
   uint32_t deadline = micros(), previous = deadline, seq = 0, lastCommandUs = 0;
   uint32_t acceptedSeq = 0, overruns = 0;
-  uint32_t servoWrites = 0, servoReads = 0;
+  uint32_t servoWrites = 0, servoReads = 0, seenZeroResets = 0;
   bool enabled = false, timedOut = false, haveCommand = false;
+  bool imuNeedsDisarm = false;
   for (;;) {
     const uint32_t start = micros(), period = start - previous;
     previous = start;
@@ -388,46 +693,84 @@ static void controlTask(void*, void*, void*) {
     const bool imuFresh = sampledImu.sample.ok && sampledImu.seq &&
                          (uint32_t)(start - sampledImu.sampleUs) <= IMU_STALE_US;
 
-    CalPacket calPkt;
+    CalPositionsPacket calPkt;
     ServoPacket servoPkt;
     bool gotCal = false, gotServo = false;
     k_mutex_lock(&hostMu, K_FOREVER);
     if (calPending) { calPkt = pendingCal; calPending = false; gotCal = true; }
     if (servoPending) { servoPkt = pendingServo; servoPending = false; gotServo = true; }
     k_mutex_unlock(&hostMu);
+    if (sampledImu.zeroResets != seenZeroResets) {
+      seenZeroResets = sampledImu.zeroResets;
+      imuNeedsDisarm = true;
+      enabled = false;
+      timedOut = true;
+      // Also unload individual joints held by calibration or an installation test.
+      hostMode = HOST_NORMAL;
+      rawNotifyEveryTick = false;
+      calBatch = {};
+      calIndex = servoMidId = 0xFF;
+      servoTest = {};
+      k_mutex_lock(&motorsMu, K_FOREVER);
+      calHeldMask = 0;
+      k_mutex_unlock(&motorsMu);
+      setTorqueEnable(false);
+    }
+    if (imuNeedsDisarm && gotCal && calPkt.command.op == CAL_CENTER_ONE) {
+      publishCalReply(calPkt.command.seq, calPkt.command.index, false);
+      gotCal = false;
+    }
+    if (imuNeedsDisarm && gotServo && servoPkt.op == SERVO_TEST_START) {
+      ServoReplyPacket reply = {};
+      memcpy(reply.magic, "DQS3", 4);
+      reply.op = servoPkt.op;
+      reply.targetId = servoPkt.targetId;
+      reply.testSession = servoPkt.testSession;
+      publishServoReply(reply);
+      gotServo = false;
+    }
     if (gotCal) applyCalOp(calPkt);
-    if (gotServo) applyServoOp(servoPkt);
+    serviceServoOperation(gotServo ? &servoPkt : nullptr, enabled);
     advanceCalibration();
     advanceServoMid();
 
     CommandPacket cmd;
     k_mutex_lock(&commandMu, K_FOREVER);
-    const bool got = pending;
+    bool got = pending;
     if (got) { cmd = latest; pending = false; }
     const uint32_t bad = invalidCommands;
     k_mutex_unlock(&commandMu);
+    if (imuNeedsDisarm && got) {
+      // Observe a fresh unloaded host command after valid IMU samples return.
+      // An ARM retry from before the fault must never re-enable the servos.
+      if (cmd.mode == DISARM && imuFresh && (uint32_t)(start - cmd.sourceUs) <= MAX_SOURCE_AGE_US) {
+        imuNeedsDisarm = false;
+      } else if (cmd.mode == ARM) {
+        got = false;
+      }
+    }
 
     // Servo operations above can sleep while Bridge receives a newer heartbeat.
     // Read its timestamp before sampling "now" to avoid unsigned underflow.
     const uint32_t hostRxUs = (uint32_t)atomic_get(&lastHostRxUs);
     const uint32_t hostCheckUs = micros();
     if (hostMode != HOST_NORMAL &&
-        (!atomic_get(&bridgeReady) ||
+        (!bridgeSessionReady() ||
          (uint32_t)(hostCheckUs - hostRxUs) > HOST_HEARTBEAT_US)) {
       // Exclusive modes retain their separate loss-of-host protection.
       hostMode = HOST_NORMAL;
       rawNotifyEveryTick = false;
       calIndex = servoMidId = 0xFF;
+      servoTest = {};
       k_mutex_lock(&motorsMu, K_FOREVER);
       calHeldMask = 0;
       k_mutex_unlock(&motorsMu);
       enabled = false; timedOut = true;
       setTorqueEnable(false);
-      setMouthKpKd();
     }
     const bool busTaken = hostMode != HOST_NORMAL;
     if (got && !busTaken) {
-      const bool fresh = cmd.mode == DISARM || (uint32_t)(start - cmd.sourceUs) <= MAX_SOURCE_AGE_US;
+      const bool fresh = cmd.mode == DISARM || (bridgeSessionReady() && (uint32_t)(start - cmd.sourceUs) <= MAX_SOURCE_AGE_US);
       const bool ordered = !haveCommand || cmd.mode == DISARM || (int32_t)(cmd.seq - acceptedSeq) > 0;
       if (fresh && ordered) {
         acceptedSeq = cmd.seq; haveCommand = true; lastCommandUs = start;
@@ -435,7 +778,6 @@ static void controlTask(void*, void*, void*) {
         if (cmd.mode == ARM && !enabled && atomic_get(&bridgeReady) && imuFresh &&
             (uint32_t)(start-sampledImu.sampleUs) < 50000) {
           enabled = true; timedOut = false;
-          setMouthKpKd();
         }
         k_mutex_lock(&motorsMu, K_FOREVER);
         for (unsigned i = 0; i < NUM_MOTORS; ++i) motors[i].desAngleDeg = cmd.target[i];
@@ -447,7 +789,7 @@ static void controlTask(void*, void*, void*) {
     if (busTaken) {
       enabled = false;
       timedOut = false;
-    } else if (enabled && (!imuFresh || !atomic_get(&bridgeReady))) {
+    } else if (enabled && (!imuFresh || !bridgeSessionReady())) {
       enabled = false; timedOut = true;
     }
     static bool previousEnabled = false;
@@ -463,7 +805,8 @@ static void controlTask(void*, void*, void*) {
       previousEnabled = false;
     }
     drainServoRx();
-    servoRxMask = 0;
+    beginStateRead();
+    memset(servoVoltage, 0, sizeof(servoVoltage));
     readAllState(); Serial1.flush();
     ++servoReads;
     const uint32_t readStart = micros();
@@ -474,12 +817,14 @@ static void controlTask(void*, void*, void*) {
     }
     parseServoRx();
     const uint32_t servoWaitUs = micros() - readStart;
+    collectingStateReplies = false;
+    checkServoTestFeedback(servoRxMask);
     sampledImu = readImuSnapshot();
     const uint32_t sampleUs = micros();
     const bool publishImuOk = sampledImu.sample.ok && sampledImu.seq &&
                              (uint32_t)(sampleUs - sampledImu.sampleUs) <= IMU_STALE_US;
     StatePacket s = {};
-    memcpy(s.magic, "DQS1", 4); s.version = 1;
+    memcpy(s.magic, "DQS2", 4); s.version = 3;
     s.flags = (publishImuOk ? 1 : 0) | (enabled ? 2 : 0) | (timedOut ? 4 : 0) |
               ((hostMode == HOST_CAL) ? 8 : 0) | ((hostMode == HOST_SERVO_DEBUG) ? 16 : 0);
     s.servoMask = servoRxMask; s.seq = ++seq; s.sampleUs = sampleUs; s.imuUs = sampledImu.sampleUs;
@@ -503,7 +848,7 @@ static void controlTask(void*, void*, void*) {
     RawPacket raw;
     fillRawPacket(raw);
     DiagnosticPacket diagnostic = {};
-    memcpy(diagnostic.magic, "DQD1", 4);
+    memcpy(diagnostic.magic, "DQD2", 4);
     diagnostic.bridgeState = atomic_get(&bridgeStage);
     diagnostic.bridgeAttempts = atomic_get(&bridgeAttempts);
     diagnostic.bridgeFailures = atomic_get(&bridgeFailures);
@@ -516,9 +861,12 @@ static void controlTask(void*, void*, void*) {
     diagnostic.servoWaitUs = servoWaitUs;
     diagnostic.reconnects = atomic_get(&bridgeReconnects);
     diagnostic.bridgeReadyUs = (uint32_t)atomic_get(&bridgeReadyUs);
+    diagnostic.servoBusVoltageMv = servoBusVoltageMv();
     k_mutex_lock(&stateMu, K_FOREVER);
     if (k_sem_count_get(&reportReady)) ++reportDrops;
     s.reportDrops = reportDrops; snapshot = s;
+    replyDetailSnapshot = servoReplyDetail;
+    sendReplyDetail = abnormalStateReply || s.servoMask != 0x7FFFu;
     rawSnapshot = raw; rawSnapshotEveryTick = rawNotifyEveryTick;
     diagnosticSnapshot = diagnostic;
     voltageSnapshot = voltage;
@@ -538,7 +886,7 @@ static void controlTask(void*, void*, void*) {
 static void reportTask(void*, void*, void*) {
   MsgPack::bin_t<uint8_t> bytes;
   unsigned reports = 0;
-  bytes.resize(sizeof(StatePacket));
+  bytes.reserve(sizeof(StatePacket) + sizeof(ServoReplyDetail));
   for (;;) {
     k_sem_take(&reportReady, K_FOREVER);
     RawPacket raw;
@@ -546,12 +894,19 @@ static void reportTask(void*, void*, void*) {
     VoltagePacket voltage;
     bool rawEveryTick;
     k_mutex_lock(&stateMu, K_FOREVER);
+    size_t detailSize = 0;
+    if (sendReplyDetail) {
+      detailSize = replyDetailSnapshot.invalidPositionMask ? sizeof(ServoReplyDetail)
+                                                           : offsetof(ServoReplyDetail, invalidPositionMask);
+    }
+    bytes.resize(sizeof(snapshot) + detailSize);
     memcpy(bytes.data(), &snapshot, sizeof(snapshot));
+    if (detailSize) memcpy(bytes.data() + sizeof(snapshot), &replyDetailSnapshot, detailSize);
     raw = rawSnapshot; diagnostic = diagnosticSnapshot;
     voltage = voltageSnapshot;
     rawEveryTick = rawSnapshotEveryTick;
     k_mutex_unlock(&stateMu);
-    if (!atomic_get(&bridgeReady)) continue;
+    if (!bridgeSessionReady()) continue;
     if (!Bridge.tryNotify("duck_state", bytes)) { atomic_inc(&notifyDrops); continue; }
     const bool wantRaw = rawEveryTick || ((reports % 20) == 0);
     if (wantRaw) {
@@ -612,46 +967,63 @@ static void reportTask(void*, void*, void*) {
   }
 }
 
+// Reassert the MCU routes with the reliable Router, which accepts a repeat bind from the owner.
+static bool routeRegistered(const char *name) {
+  bool registered = false;
+  const MsgPack::str_t route(name);
+  auto &&rpc = Bridge.call(BIND_METHOD, route);
+  return rpc.result(registered) && registered;
+}
+
 static void bridgeTask(void*, void*, void*) {
-  uint32_t backoffMs = 250;
-  for (;;) {
-    atomic_clear(&bridgeReady);
-    atomic_set(&bridgeStage, 1);
-    atomic_inc(&bridgeAttempts);
-    // setup() already initialized this UART and enabled its hardware FIFO.
-    bool ready = Bridge.begin(BRIDGE_BAUD, true);
-    if (ready) {
-      atomic_set(&bridgeStage, 2);
-      ready = Bridge.provide("duck_command", receiveCommand) &&
-              Bridge.provide("duck_cal", receiveCal) &&
-              Bridge.provide("duck_servo", receiveServo);
-    }
-    if (!ready) {
+  atomic_set(&bridgeStage, 1);
+  atomic_inc(&bridgeAttempts);
+  Bridge.begin(BRIDGE_MAX_BAUD, BridgeProtocol::Reliable);
+  auto *link = Bridge.getLinkTransport();
+  atomic_set(&bridgeStage, 2);
+  auto provideRoute = [](const char *name, auto handler) {
+    while (!Bridge.provide(name, handler)) {
       atomic_inc(&bridgeFailures);
+      k_msleep(250);
+    }
+  };
+  provideRoute("duck_command", receiveCommand);
+  provideRoute("duck_cal", receiveCal);
+  provideRoute("duck_servo", receiveServo);
+  provideRoute("duck_tof", readTof);
+  provideRoute("duck_show_ip", receiveStartupIp);
+
+  // RouterBridge owns UART setup, retries and session resets. Only bind each handler
+  // once: a new session restores its registrations in the library update thread.
+  for (;;) {
+    uint32_t session = link->session();
+    const bool routesReady = link->connected() &&
+        routeRegistered("duck_command") && routeRegistered("duck_cal") &&
+        routeRegistered("duck_servo") && routeRegistered("duck_tof") &&
+        routeRegistered("duck_show_ip") && link->session() == session;
+    if (routesReady) {
+      atomic_set(&registeredSession, session);
+      if (!atomic_get(&bridgeReady)) atomic_set(&bridgeReadyUs, micros());
+      atomic_set(&bridgeStage, 3);
+      atomic_set(&bridgeReady, 1);
+    }
+    if (!routesReady || link->session() != session) {
+      atomic_inc(&bridgeFailures);
+    }
+    // Invalidate queued motion promptly on a session change, even between probes.
+    for (int i = 0; routesReady && i < 20; ++i) {
+      if (!link->connected() || link->session() != session) break;
+      k_msleep(50);
+    }
+    if (!routesReady || !link->connected() || link->session() != session) {
+      if (atomic_get(&bridgeReady)) atomic_inc(&bridgeReconnects);
+      atomic_clear(&bridgeReady);
       atomic_set(&bridgeStage, 4);
-      Bridge.invalidate();
-      k_msleep(backoffMs);
-      backoffMs = backoffMs < 2000 ? backoffMs * 2 : 2000;
-      continue;
+      k_mutex_lock(&commandMu, K_FOREVER);
+      if (latest.mode != DISARM) pending = false;
+      k_mutex_unlock(&commandMu);
+      k_msleep(250);
     }
-    atomic_set(&bridgeReadyUs, micros());
-    atomic_set(&bridgeStage, 3);
-    atomic_set(&bridgeReady, 1);
-    backoffMs = 250;
-    for (;;) {
-      k_msleep(2000);
-      MsgPack::str_t version;
-      if (!Bridge.getRouterVersion(version)) break;
-    }
-    atomic_clear(&bridgeReady);
-    atomic_inc(&bridgeFailures);
-    atomic_inc(&bridgeReconnects);
-    atomic_set(&bridgeStage, 4);
-    k_mutex_lock(&commandMu, K_FOREVER);
-    pending = false;
-    k_mutex_unlock(&commandMu);
-    Bridge.invalidate();
-    k_msleep(backoffMs);
   }
 }
 
@@ -662,6 +1034,7 @@ void setup() {
   k_mutex_init(&hostMu);
   k_mutex_init(&imuMu);
   k_sem_init(&reportReady, 0, 1);
+  startTof();
   for (unsigned i = 0; i < NUM_MOTORS; ++i) {
     motors[i] = {}; motors[i].id = MOTOR_IDS[i];
     motors[i].fbPos = SERVO_CENTER_POS;
@@ -675,8 +1048,6 @@ void setup() {
   k_thread_create(&imuThread, imuStack, K_THREAD_STACK_SIZEOF(imuStack),
                   imuTask, nullptr, nullptr, nullptr, 4, 0, K_NO_WAIT);
   k_thread_name_set(&imuThread, "duck_imu100");
-  ARDUINO_ROUTER_SERIAL.begin(BRIDGE_BAUD);
-  enableUartFifo(reinterpret_cast<USART_TypeDef*>(DT_REG_ADDR(ARDUINO_ROUTER_PHANDLE)));
   k_thread_create(&bridgeThread, bridgeStack, K_THREAD_STACK_SIZEOF(bridgeStack),
                   bridgeTask, nullptr, nullptr, nullptr, 6, 0, K_NO_WAIT);
   k_thread_name_set(&bridgeThread, "duck_bridge_init");
@@ -687,4 +1058,16 @@ void setup() {
   // Thumb JUMP24 range; the Uno Q extension loader rejects it with ENOEXEC.
   asm volatile("nop" ::: "memory");
 }
-void loop() { delay(100); }
+static uint32_t readStartupBusVoltageMv() {
+  // Use the existing median of this servo read cycle, without querying the bus again.
+  k_mutex_lock(&stateMu, K_FOREVER);
+  const uint32_t mv = diagnosticSnapshot.servoBusVoltageMv;
+  const uint32_t ageUs = micros() - snapshot.sampleUs;
+  k_mutex_unlock(&stateMu);
+  return ageUs < 100000u ? mv : 0;
+}
+
+void loop() {
+  serviceStartupIpDisplay();
+  delay(100);
+}
