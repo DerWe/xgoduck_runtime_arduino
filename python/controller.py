@@ -23,6 +23,8 @@ from wire import *
 EXCLUSIVE_MODES = ('calibrate', 'servo_debug')
 PICK_PERIOD_S = 4.0
 PICK_MOUTH_CLOSE_PHI = 0.4
+# Joint friction stops the mouth a few degrees early (4-6 deg measured at target 0), so aim past closed.
+PICK_MOUTH_CLOSED_DEG = MOUTH_MIN_DEG
 ROULADE_S = 2.0
 ROULADE_MIN_S = 0.95
 ROULADE_MAX_EXTRA_S = 0.80
@@ -2294,7 +2296,7 @@ class Controller:
                 angle = 2.0 * math.pi * phi
                 twist = [math.cos(angle), math.sin(angle), 0.0]
                 head = [0.0]*4
-                mouth = MOUTH_MAX_DEG if phi < PICK_MOUTH_CLOSE_PHI else 0.0
+                mouth = MOUTH_MAX_DEG if phi < PICK_MOUTH_CLOSE_PHI else PICK_MOUTH_CLOSED_DEG
                 self.mouth = mouth
                 selected = self.pick_policy
             else:

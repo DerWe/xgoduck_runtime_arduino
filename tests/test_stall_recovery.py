@@ -456,6 +456,21 @@ class StallRecoveryTest(MotionFeedbackCase):
         self.assertEqual(self.c.mode, 'policy')
         self.assertEqual(self.c.stall.phase, 'idle')
 
+    def test_pick_closes_mouth_firmly_and_keeps_holding(self):
+        self.angles = list(self.c.policy.default_deg)
+        self.targets = list(self.angles)
+        self.c.pick_active = True
+        mouths = []
+        for _ in range(205):  # 4 s pick at 50 Hz, then walking again.
+            self.frame(())
+            mouths.append(self.c.mouth)
+        self.assertEqual(mouths[10], 30.)
+        self.assertEqual(mouths[100], -3.)
+        self.assertFalse(self.c.pick_active)
+        self.assertEqual(self.c.mouth, -3.)
+        self.c.command(mouth=0.)
+        self.assertEqual(self.c.mouth, 0.)
+
     def test_stand_staged_smoothing_and_bumpless_walk_handoff(self):
         import math
         import numpy as np
