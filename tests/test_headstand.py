@@ -129,6 +129,39 @@ class HeadstandTest(unittest.TestCase):
         self.assertEqual(self.c.recovery.phase, 'getup')
         self.assertEqual(self.c.status()['active_model'], 'xgoduck_getup.onnx')
 
+    def test_stays_up_until_asked_like_sitting(self):
+        self.start()
+        self.run_for(20., INVERTED)
+        self.assertEqual(self.c.headstand_phase, 'up')
+        self.assertIsNone(self.c.status()['headstand']['hold_seconds'])
+        self.access.web_headstand('down')
+        self.run_for(.6, UPRIGHT)
+        self.assertEqual((self.c.headstand_phase, self.c._headstand_result), ('idle', 'requested'))
+        self.assertEqual(self.c.recovery.phase, 'walk')
+
+    def test_safety_limit_ends_a_forgotten_headstand(self):
+        self.start()
+        self.run_for(.2, INVERTED)
+        self.c._headstand_inverted_at -= controller.HEADSTAND_MAX_HOLD_S
+        self.run_for(.04, INVERTED)
+        self.assertEqual((self.c.headstand_phase, self.c._headstand_result), ('down', 'time_limit'))
+
+    def test_wide_stance_is_not_handed_to_walk(self):
+        # Real duck, 2026-12-22: hips at +15/-12 deg after landing, Walk fell 4 of 4 times.
+        wide = list(controller.DEFAULT_DEG)
+        wide[1], wide[6] = 15., -12.
+        self.start(hold_s=.5)
+        self.run_for(.6, INVERTED)
+        self.run_for(1., UPRIGHT, angles=wide)
+        self.assertEqual(self.c.headstand_phase, 'down')
+        self.assertEqual(self.c.status()['active_model'], 'xgoduck_headstand.onnx')
+        self.run_for(controller.HEADSTAND_STANCE_TIMEOUT_S, UPRIGHT, angles=wide)
+        self.assertEqual((self.c.headstand_phase, self.c._headstand_result), ('idle', 'wide_stance'))
+        self.assertEqual(self.c.recovery.phase, 'getup')
+        self.assertEqual(self.c.status()['active_model'], 'xgoduck_getup.onnx')
+        self.run_for(1.2, UPRIGHT)
+        self.assertEqual(self.c.recovery.phase, 'walk')
+
     def test_other_actions_and_travel_are_blocked(self):
         self.start()
         for call in (self.c.start_pick, self.c.start_roulade, lambda: self.c.start_kick('left'),
@@ -143,7 +176,7 @@ class HeadstandTest(unittest.TestCase):
         self.assertEqual(self.c.headstand_phase, 'up')
 
     def test_needs_upright_walk_mode_and_valid_hold(self):
-        for hold in (0., 100., math.nan):
+        for hold in (0., 1000., math.nan):
             with self.assertRaises(ValueError):
                 self.access.web_headstand('up', hold)
         with self.assertRaises(ValueError):
@@ -175,7 +208,6 @@ class HeadstandTest(unittest.TestCase):
                 if until():
                     return
             self.fail('condition not reached')
-        self.c._headstand_hold_s = controller.HEADSTAND_MAX_HOLD_S
         tick(INVERTED, 8., lambda: self.c.headstand_phase == 'down')
         self.assertEqual(self.c._headstand_result, 'low_battery')
         self.assertEqual(self.c.mode, 'policy')

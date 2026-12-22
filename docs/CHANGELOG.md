@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Added a headstand: from standing onto the head, balancing, and back to standing. Available on the control page, in the mobile cockpit, as a gamepad binding and through `/api/headstand`. See [headstand.md](headstand.md).
-- 新增倒立动作：从站立进入倒立并保持平衡，再回到站立。可在控制页、手机驾驶舱、手柄绑定或 `/api/headstand` 中使用，说明见 [headstand.md](headstand.md)。
+- Added a headstand: from standing onto the head, balancing, and back to standing. Available on the control page, in the mobile cockpit, as a gamepad binding and through `/api/headstand`. It works like Sit: one press goes up, the next comes back. Walk only takes over when the feet are in place. See [headstand.md](headstand.md).
+- 新增倒立动作：从站立进入倒立并保持平衡，再回到站立。可在控制页、手机驾驶舱、手柄绑定或 `/api/headstand` 中使用。操作与坐下相同：按一次倒立，再按一次站回；双脚站位正确后才切换到行走模型。说明见 [headstand.md](headstand.md)。
 
 ## 0.3.10 · 2026-12-08
 

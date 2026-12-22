@@ -73,8 +73,7 @@ SITSTAND_STAND_RAMP_S = 0.30
 SITSTAND_KNEE_INDICES = (MOTOR_IDS.index(13), MOTOR_IDS.index(23))
 KICK_S = 0.4
 HEADSTAND_ALPHA = 0.22  # Trained with 0.15-0.30, seeded from the measured pose.
-HEADSTAND_HOLD_S = 5.0  # Default balancing time before coming back down.
-HEADSTAND_MAX_HOLD_S = 15.0  # Limits neck servo heating.
+HEADSTAND_MAX_HOLD_S = 120.0  # Safety limit: a forgotten headstand would heat the neck servo.
 HEADSTAND_ENTER_TIMEOUT_S = 6.0
 HEADSTAND_EXIT_TIMEOUT_S = 6.0
 HEADSTAND_INVERTED_GZ = 0.80  # Gravity z in the body frame; +1 is upside down.
@@ -83,6 +82,10 @@ HEADSTAND_LOST_S = 0.20
 HEADSTAND_SETTLE_DEG = 12.0
 HEADSTAND_SETTLE_GYRO_RAD_S = 0.8
 HEADSTAND_SETTLE_FRAMES = 20
+# Walk cannot pull wide feet together on a grippy floor and falls (real duck, 4 of 4).
+HEADSTAND_SETTLE_HIP_DEG = 8.0  # hip yaw and roll
+HEADSTAND_SETTLE_LEG_DEG = 16.0  # hip pitch, knee and ankle
+HEADSTAND_STANCE_TIMEOUT_S = 2.0  # upright and calm, but feet not in place: use get-up
 CONTROL_PERIOD = 1.0 / 50.0
 IMU_CALIBRATION_SETTLE_S = .5
 IMU_CALIBRATION_MAX_RETRIES = 10
@@ -1224,7 +1227,8 @@ class Controller:
         self._headstand_inverted_at = None
         self._headstand_lost_since = None
         self._headstand_settle_count = 0
-        self._headstand_hold_s = HEADSTAND_HOLD_S
+        self._headstand_calm_since = None
+        self._headstand_hold_s = None  # None: until 'down', like sitting
 
     def _stop_headstand_locked(self, result='cancelled'):
         if self.headstand_phase == 'idle':
@@ -1241,22 +1245,26 @@ class Controller:
             self.headstand_phase = 'down'
             self._headstand_since = now
             self._headstand_settle_count = 0
+            self._headstand_calm_since = None
             self._headstand_result = reason
 
     def _headstand_status_locked(self, now):
         balanced = self._headstand_inverted_at
         return dict(phase=self.headstand_phase, active=self.headstand_phase != 'idle',
                     balancing_s=now - balanced if balanced is not None and self.headstand_phase == 'up' else 0.0,
-                    hold_seconds=self._headstand_hold_s if self.headstand_phase != 'idle' else HEADSTAND_HOLD_S,
+                    hold_seconds=self._headstand_hold_s,
                     max_hold_seconds=HEADSTAND_MAX_HOLD_S, result=self._headstand_result,
                     model=self.headstand_policy.file, action_alpha=self.headstand_policy.action_alpha)
 
-    def set_headstand(self, action, hold_s=HEADSTAND_HOLD_S):
-        """'up' goes from standing into the headstand, 'down' comes back early."""
+    def set_headstand(self, action, hold_s=None):
+        """'up' goes into the headstand and stays there, 'down' comes back.
+
+        ``hold_s`` optionally comes back by itself after that time.
+        """
         if action not in ('up', 'down'):
             raise ValueError('headstand action must be up or down')
-        hold_s = float(hold_s)
-        if not math.isfinite(hold_s) or not 0.5 <= hold_s <= HEADSTAND_MAX_HOLD_S:
+        hold_s = None if hold_s is None else float(hold_s)
+        if hold_s is not None and not 0.5 <= hold_s <= HEADSTAND_MAX_HOLD_S:  # also rejects NaN
             raise ValueError(f'headstand hold must be 0.5 to {HEADSTAND_MAX_HOLD_S:g} seconds')
         with self.lock:
             now = time.monotonic()
@@ -1310,16 +1318,31 @@ class Controller:
             elif now - self._headstand_lost_since >= HEADSTAND_LOST_S:
                 self._headstand_down_locked(now, 'balance_lost')
                 return False
-            if now - self._headstand_inverted_at >= self._headstand_hold_s:
+            held = now - self._headstand_inverted_at
+            if self._headstand_hold_s is not None and held >= self._headstand_hold_s:
                 self._headstand_down_locked(now, 'completed')
+            elif held >= HEADSTAND_MAX_HOLD_S:
+                self._headstand_down_locked(now, 'time_limit')
             return False
         tilt = math.degrees(math.acos(max(-1.0, min(1.0, -gz))))
         calm = (tilt <= HEADSTAND_SETTLE_DEG
                 and math.hypot(*filt['gyro_rad']) <= HEADSTAND_SETTLE_GYRO_RAD_S)
-        self._headstand_settle_count = self._headstand_settle_count + 1 if calm else 0
+        in_place = all(abs(a - d) <= (HEADSTAND_SETTLE_HIP_DEG if i % 5 < 2 else HEADSTAND_SETTLE_LEG_DEG)
+                       for i, (a, d) in enumerate(zip(filt['angles_deg'][:10], DEFAULT_DEG[:10])))
+        self._headstand_settle_count = self._headstand_settle_count + 1 if calm and in_place else 0
+        if not calm:
+            self._headstand_calm_since = None
+        elif self._headstand_calm_since is None:
+            self._headstand_calm_since = now
         if self._headstand_settle_count >= HEADSTAND_SETTLE_FRAMES:
             self._stop_headstand_locked(self._headstand_result)
             return True
+        if (self._headstand_calm_since is not None
+                and now - self._headstand_calm_since >= HEADSTAND_STANCE_TIMEOUT_S):
+            self._stop_headstand_locked('wide_stance')
+            self.recovery.phase, self.recovery.stand_elapsed = 'getup', 0.0
+            self.recovery.transitions += 1
+            return False
         if elapsed >= HEADSTAND_EXIT_TIMEOUT_S:
             # Not standing in time: normal fall detection starts the get-up policy.
             self._stop_headstand_locked('exit_timeout')

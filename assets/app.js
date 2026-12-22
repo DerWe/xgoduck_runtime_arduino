@@ -555,7 +555,7 @@ if(recovery){
   const phaseLabel=()=>{
     const preparingLabel=t(...(actionLabels[s.action_preparation?.action]||['action','动作']));
     return s.action_preparation?.active?t(`Preparing ${preparingLabel}`,`准备${preparingLabel}`)
-      :s.headstand?.active?(headstandPhase==='up'?t('Headstand','倒立'):t('Returning to standing','正在站回'))
+      :s.headstand?.active?(headstandPhase==='up'?t(`Headstand ${Math.round(s.headstand.balancing_s||0)} s`,`倒立 ${Math.round(s.headstand.balancing_s||0)} 秒`):t('Returning to standing','正在站回'))
       :kickRunning?t(...actionLabels[kick.side==='left'?'left_kick':'right_kick'])
       :sitActive?(sitstand.phase==='sit'?t('Sitting','坐姿'):t('Standing up','正在站起'))
       :roulade?.active?t(...actionLabels.roulade)
