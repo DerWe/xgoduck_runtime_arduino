@@ -18,7 +18,7 @@ REMOTE_TWIST_LIMITS = (.2, .3, 1.)
 COCKPIT_TWIST_LIMITS = (.2, .3, 1.)
 COCKPIT_LEASE_S = .4
 CALIBRATION_POSE_LEASE_S = 2.
-COCKPIT_ACTIONS = ('stand', 'sit', 'pick', 'roulade', 'left_kick', 'right_kick')
+COCKPIT_ACTIONS = ('stand', 'sit', 'pick', 'roulade', 'left_kick', 'right_kick', 'headstand')
 COCKPIT_POSES = {
     'head_left': ('head', .3),
     'head_right': ('head', -.3),
@@ -140,6 +140,8 @@ class MotionAccess:
             reason = '鸭子正在准备动作，请稍等。'
         elif not angle_known or angle >= tilt_limit:
             reason = '鸭子趴倒、倾斜或姿态未知，请先完成站立。'
+        elif (status.get('headstand') or {}).get('active'):
+            reason = '鸭子正在倒立，请先让它站回来。 Duck is doing a headstand.'
         elif (status.get('pick') or {}).get('active') or (status.get('roulade') or {}).get('active'):
             reason = '鸭子正在执行抓取或翻滚，请等待动作结束。'
         elif ((sitstand.get('active') and not seated_head)
@@ -210,7 +212,7 @@ class MotionAccess:
             return (MOUTH_ID,) if payload['mouth'] != self.controller.mouth else ()
         if kind == 'pick':
             return SERVO_IDS
-        if kind in ('roulade', 'sit', 'left_kick', 'right_kick'):
+        if kind in ('roulade', 'sit', 'left_kick', 'right_kick', 'headstand'):
             return LEG_IDS + HEAD_IDS + ((MOUTH_ID,) if self.controller.mouth else ())
         ids = LEG_IDS
         if kind == 'stand':
@@ -292,6 +294,16 @@ class MotionAccess:
             result = self.controller.set_sitstand(action)
             self._manual_action_started()
             return result
+
+    def web_headstand(self, action, hold_s=None):
+        with self.lock:
+            self.speech_mouth.override('special action owns mouth')
+            result = self.controller.set_headstand(action, *(() if hold_s is None else (hold_s,)))
+            self._manual_action_started()
+            return result
+
+    def _headstand_on(self):
+        return getattr(self.controller, 'headstand_phase', 'idle') != 'idle'
 
     def _manual_action_started(self):
         # The controller has accepted a local button press. Cancel old jobs
@@ -391,6 +403,9 @@ class MotionAccess:
                 raise ValueError('Gamepad, calibration or servo setup owns motion.')
             if kind == 'stop':
                 self._stop_motion('stopped in cockpit')
+                return {'ok': True}
+            if kind in ('stand', 'headstand') and self._headstand_on():
+                self.web_headstand('down')
                 return {'ok': True}
             c._require_battery()
             held = self.cockpit_driver is not None
@@ -619,7 +634,7 @@ class MotionAccess:
             if remote and (busy or self.cockpit_driver and self.clock() < self.cockpit_deadline
                            or c.input_source == 'gamepad' and any(c.twist)
                            or c.mode == 'policy' and (c.action_preparation or c.sitstand_phase == 'stand' or c.pick_active
-                                                     or c.roulade_until or c.kick_until)):
+                                                     or c.roulade_until or c.kick_until or self._headstand_on())):
                 return dict(status='paused', reason='当前动作占用腿部，暂缓方向控制。')
             manual_driving = (c.input_source != 'voice' or self._action_running()
                               and self.action.get('remote_controller'))
@@ -809,7 +824,9 @@ class MotionAccess:
         if kind in ('mouth', *COCKPIT_ACTIONS):
             self.speech_mouth.override('explicit action owns mouth')
         action = None
-        if kind == 'stand':
+        if kind == 'stand' and self._headstand_on():
+            c.set_headstand('down')
+        elif kind == 'stand':
             c._stop_pick_locked()
             c._stop_roulade_locked()
             c._stop_kick_locked()
@@ -829,6 +846,8 @@ class MotionAccess:
             action = c.start_pick()
         elif kind == 'roulade':
             action = c.start_roulade()
+        elif kind == 'headstand':
+            action = c.set_headstand('up')
         elif kind in ('left_kick', 'right_kick'):
             action = c.start_kick('left' if kind == 'left_kick' else 'right')
         return dict(reply, preparing=True) if (action or {}).get('preparing') else reply
@@ -952,6 +971,9 @@ class MotionAccess:
                 c._stop_pick_locked()
                 self._stop_roulade()
                 c._stop_kick_locked()
+                if self._headstand_on():
+                    # Never cut the policy while upside down: come back to standing.
+                    c._headstand_down_locked(time.monotonic(), 'stopped')
                 try:
                     if c.mode not in ('calibrate', 'servo_debug'):
                         c.command(twist=[0, 0, 0], mouth=0, source=c.input_source)

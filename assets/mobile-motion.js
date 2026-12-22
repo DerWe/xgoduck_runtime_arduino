@@ -59,7 +59,7 @@
   function mode() {
     const exclusive = gamepadActive || robot?.input_source === 'gamepad' || ['calibrate','servo_debug'].includes(robot?.mode);
     const seated = robot?.sitstand?.phase === 'sit';
-    const active = ['pick','roulade','left_kick','right_kick'].find(kind => robot?.[kind]?.active)
+    const active = ['pick','roulade','left_kick','right_kick','headstand'].find(kind => robot?.[kind]?.active)
       || (robot?.sitstand?.phase === 'stand' ? 'stand' : null);
     const usable = robot?.control_ready === true && !exclusive && !robot.battery?.low;
     const upright = usable && robot.enabled === true && !robot.fault_hold && robot.recovery?.phase === 'walk';
@@ -92,6 +92,8 @@
       const kind = button.dataset.motion;
       const headAction = kind.startsWith('head_');
       button.disabled = kind === 'stop' ? !robot || state.exclusive
+        : (kind === 'stand' || kind === 'headstand') && state.active === 'headstand' ? !state.usable || busy || robot.headstand.phase === 'down'
+        : kind === 'headstand' ? !state.ready || busy || roller
         : kind === 'stand' || kind === 'default_pose' ? !state.usable || !!state.active || busy || robot?.arming === true || !!robot?.action_preparation?.active
         : kind === 'sit' ? !state.canSit || busy
         : !state.ready || busy || roller && headAction;

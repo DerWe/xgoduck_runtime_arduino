@@ -82,6 +82,8 @@ class WebControlTest(unittest.TestCase):
         c._roller_pose = c._roller_glide_result = None
         c._roller_stride = None
         c.sitstand_phase, c.sitstand_until = 'idle', 0.
+        c._stop_headstand_state()
+        c._headstand_result, c._battery_sit_after_headstand = None, False
         c.kick_until, c.kick_side = 0., None
         c._imu_source_us, c._imu_source_time = None, 0.
         c.diagnostics, c.diagnostic_time = {}, float('-inf')
@@ -98,6 +100,7 @@ class WebControlTest(unittest.TestCase):
         c.pick_policy = policy_mock('pick.onnx')
         c.roulade_policy = policy_mock('roulade.onnx')
         c.sitstand_policy = policy_mock('sitstand.onnx')
+        c.headstand_policy = policy_mock('headstand.onnx')
         c.left_kick_policy = policy_mock('left-kick.onnx')
         c.right_kick_policy = policy_mock('right-kick.onnx')
         c.kick_policies = {'left': c.left_kick_policy, 'right': c.right_kick_policy}

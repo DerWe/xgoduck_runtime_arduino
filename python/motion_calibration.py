@@ -137,6 +137,15 @@ class AppController(Controller):
                 raise ValueError(self._center_message())
             return super().set_sitstand(action)
 
+    def set_headstand(self, action, *args, **kwargs):
+        with self.lock:
+            if action == 'up':
+                if self._imu_load_failed:
+                    raise ValueError(IMU_LOAD_ERROR)
+                if self._needs_centering:
+                    raise ValueError(self._center_message())
+            return super().set_headstand(action, *args, **kwargs)
+
     def _remember_centers(self, ids):
         centered = self._centered_ids.union(ids)
         self._center_path.parent.mkdir(parents=True, exist_ok=True)

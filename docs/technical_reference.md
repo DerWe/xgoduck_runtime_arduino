@@ -131,8 +131,9 @@ Models in `python/`:
 - `xgoduck_sitstand.onnx`
 - `xgoduck_ballkick_left.onnx`
 - `xgoduck_ballkick_right.onnx`
+- `xgoduck_headstand.onnx` (see [headstand.md](headstand.md))
 
-Each expects observation `[1, 61]` and emits action `[1, 14]`. All eight are loaded and warmed at startup. Spare time in the 50 Hz loop runs one dummy pass on an idle session so a switch does not pay a cold start.
+Each expects observation `[1, 61]` and emits action `[1, 14]`. All nine are loaded and warmed at startup. Spare time in the 50 Hz loop runs one dummy pass on an idle session so a switch does not pay a cold start.
 
 Observation layout: gyro (rad/s), gravity, 14 joint positions relative to home, 14 joint velocities, previous action, twist (3), head (4), and six zeros.
 

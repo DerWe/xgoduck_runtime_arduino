@@ -8,7 +8,7 @@
     duck_chirp: 'duckChirp', duck_coo: 'duckCoo', duck_wheee: 'duckWheee'
   };
   const actions = {
-    walk: 'gamepadWalk', hold: 'modeHold', off: 'torqueOff', pick: 'actionPick', roulade: 'actionRoll',
+    walk: 'gamepadWalk', hold: 'modeHold', off: 'torqueOff', pick: 'actionPick', roulade: 'actionRoll', headstand: 'actionHeadstand',
     sit: 'actionSit', roller: 'gamepadRoller', left_kick: 'actionKickLeft', right_kick: 'actionKickRight', ...sounds
   };
   const buttonLabels = {
@@ -50,6 +50,9 @@
     'MCU feedback is stale': 'gamepadFeedback',
     'required servo feedback / IMU missing': 'gamepadFeedback',
     'IMU feedback is stale': 'gamepadFeedback',
+    'wait for IMU feedback before the headstand': 'gamepadFeedback',
+    'headstand requires shadow/policy mode': 'gamepadKickInWalk',
+    'finish the headstand first': 'gamepadWaitAction',
     'wait for IMU feedback before roulade': 'gamepadFeedback',
     'STM32 feedback timed out; motion paused, holding last targets': 'gamepadBridge',
     'STM32 Bridge is reconnecting. 运动通信恢复中，请稍后重试。': 'gamepadBridge',

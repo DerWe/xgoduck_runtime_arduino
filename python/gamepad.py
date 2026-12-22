@@ -13,7 +13,7 @@ from duck_sound import KINDS
 
 
 SOUND_BINDINGS = {f'duck_{kind}': kind for kind in KINDS}
-DEFAULT_BINDINGS = dict(walk='start', hold='south', off='east', pick=None, roulade=None,
+DEFAULT_BINDINGS = dict(walk='start', hold='south', off='east', pick=None, roulade=None, headstand=None,
                         sit=None, roller=None, left_kick=None, right_kick=None) | dict.fromkeys(SOUND_BINDINGS)
 BUTTON_NAMES = ('south', 'east', 'north', 'west', 'lb', 'rb', 'back', 'start', 'guide', 'ls', 'rs',
                 'lt', 'rt', 'f1', 'f3', 'up', 'down', 'left', 'right')
@@ -216,6 +216,9 @@ class GamepadControl:
         controller = self.controller
         match action:
             case 'walk':
+                if controller.headstand_phase != 'idle':
+                    controller.set_headstand('down')
+                    return 'headstand'
                 if controller.sitstand_phase == 'sit':
                     controller.set_sitstand('stand')
                     return 'stand'
@@ -230,6 +233,9 @@ class GamepadControl:
             case 'roulade':
                 controller.start_roulade()
                 return 'roulade'
+            case 'headstand':
+                controller.set_headstand('up' if controller.headstand_phase == 'idle' else 'down')
+                return 'headstand'
             case 'sit' | 'left_kick' | 'right_kick':
                 if (controller.mode not in ('hold', 'policy') or not controller.feedback
                         or not controller.feedback.enabled):
