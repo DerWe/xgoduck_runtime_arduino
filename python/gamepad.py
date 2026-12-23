@@ -13,8 +13,8 @@ from duck_sound import KINDS
 
 
 SOUND_BINDINGS = {f'duck_{kind}': kind for kind in KINDS}
-DEFAULT_BINDINGS = dict(walk='start', hold='south', off='east', pick=None, roulade=None, headstand=None,
-                        sit=None, roller=None, left_kick=None, right_kick=None) | dict.fromkeys(SOUND_BINDINGS)
+DEFAULT_BINDINGS = dict(walk='start', hold='south', off='east', pick=None, roulade=None, headstand=None, oneleg=None,
+                        sit=None, roller=None, run=None, left_kick=None, right_kick=None) | dict.fromkeys(SOUND_BINDINGS)
 BUTTON_NAMES = ('south', 'east', 'north', 'west', 'lb', 'rb', 'back', 'start', 'guide', 'ls', 'rs',
                 'lt', 'rt', 'f1', 'f3', 'up', 'down', 'left', 'right')
 ROLLER_YAW_LIMIT = .45
@@ -69,6 +69,7 @@ class GamepadControl:
             return dict(enabled=self.enabled, error=self.error, source=self.controller.input_source,
                         bindings=dict(self.bindings), learning=self.learning['action'] if self.learning else None,
                         binding_message=self.binding_message, roller_mode=self.controller.roller_mode,
+                        run_mode=self.controller.run_mode,
                         sound_error=self.sound_error)
 
     @staticmethod
@@ -217,8 +218,9 @@ class GamepadControl:
         match action:
             case 'walk':
                 if controller.headstand_phase != 'idle':
-                    controller.set_headstand('down')
-                    return 'headstand'
+                    trick = controller.balance_trick
+                    (controller.set_oneleg if trick == 'oneleg' else controller.set_headstand)('down')
+                    return trick
                 if controller.sitstand_phase == 'sit':
                     controller.set_sitstand('stand')
                     return 'stand'
@@ -236,6 +238,9 @@ class GamepadControl:
             case 'headstand':
                 controller.set_headstand('up' if controller.headstand_phase == 'idle' else 'down')
                 return 'headstand'
+            case 'oneleg':
+                controller.set_oneleg('up' if controller.headstand_phase == 'idle' else 'down')
+                return 'oneleg'
             case 'sit' | 'left_kick' | 'right_kick':
                 if (controller.mode not in ('hold', 'policy') or not controller.feedback
                         or not controller.feedback.enabled):
@@ -249,6 +254,9 @@ class GamepadControl:
                 controller.set_roller_mode(not controller.roller_mode)
                 self.wait_for_neutral = True
                 return 'roller'
+            case 'run':
+                controller.set_run_mode(not controller.run_mode)
+                return 'run'
 
     def _start_sound(self, kind):
         if self.play_sound is None:

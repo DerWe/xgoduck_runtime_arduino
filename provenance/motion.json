@@ -48,11 +48,11 @@
     "integration": "Stable control/calibration/servo web files and MCU protocol. Retain AI source ownership and independent ToF task. AppController blocks arming for nondefault legacy software zeros until all hardware centers are acknowledged. Chat/media/dual-mic/wake/mouth remain."
   },
   "sha256": {
-    "assets/app.js": "060204f9171cb7621fa60d77294ee378d6e087df92472a5db23f0a2855c25e14",
+    "assets/app.js": "3e5fe596eb222310f05977dad26dfa53c8adf71f932d7c0f4cc83d1cf2febb50",
     "assets/calibrate.html": "52a45290c09d7bcd2bfce2253e5df7777e070115ced7f587fd54972675907d3d",
     "assets/calibrate.js": "88c66b7b37d3c0474a8426d6b1d21fae8c59d2c7c758190ff397ac4979d543eb",
     "assets/imu-calibration-pose.png": "eb0415f86555cab9fb6f70d017b55aff6ad9dc6ec8e81775bac0a20177ff1da5",
-    "assets/index.html": "80de7dde6ce3b601126bd20c0426e6bf0b005a92e36fac1d1f0bcb8b26b9d2a0",
+    "assets/index.html": "74eaf79a01d73dc9f84404ab3049587a84a85e2730d68fd46fef4252cd600b29",
     "assets/hardware-check.css": "3be2f53b541c0ae10ce63dfaf2cf51482ed38b703d447da599d81173bcc9062c",
     "assets/hardware-check.js": "e937baacfd7887554b06a6a4834f3e3e85a87b17a610340709c4ece1a0096bd2",
     "assets/hardware-contact.webp": "73a7982b80718b1669111245395655a117406f5444c49d15c4dab146116d2f28",
@@ -68,20 +68,20 @@
     "assets/servo-model.js": "dc8c9776c68838e6a2d271105d070e345c3da54fb9b8427301ee5ec5a2e2169f",
     "assets/style.css": "16c95479ae79453d29e480d6ec7521f16c098a07a7efaa9c83634144eae12065",
     "python/bridge_recovery.py": "b4761fcb0cf9438727c035a8e95bfa1db684073f8566fb287c2f63871146008d",
-    "python/controller.py": "a8d21137a1fadab9d0f8fc7cb8ac39d3b4503945053c9385fbb2545eb2ae353c",
+    "python/controller.py": "d698ee66db2025079c864a2d885c2d15e70c0263a1b8996a06cdcf7439c4140e",
     "python/duck_thing.py": "19480b6e4b1281f41676c353dcb83a726120e8a05524a0bf57d44ade7256ff6a",
     "python/forward_avoidance.py": "44d1a1583023370b86e95e4309a43129a740b7f8f46a70b3938455759c5516da",
-    "python/gamepad.py": "9719705d7e2b2d73c9d5fb389b90e12da955af4133fece036f326ba07d0b9d65",
+    "python/gamepad.py": "6d51a58ac40870efc326bc645675062b37477f8622e522ed40faa5a9279d4514",
     "python/heading.py": "322f28038ae4e70fa5b585cef5b9617c50dfc6fa93f68d8550ed0eac59a036cb",
-    "python/main.py": "c607fa5ac77cc7cd648adb1d20b4dd683669cc488da525dd37f824fd673899a9",
-    "python/motion_access.py": "809110ea41127178970e810d330defcc7d5b7e28c8c5133e7ccb03e959cfdd20",
-    "python/motion_calibration.py": "3a9cba4b46a5a6166347be265eee574db2deb5f1a3dc57de4745e8c5ede2ef1d",
+    "python/main.py": "37ae3e3a1d55e9db87a33c6746af7f501e36c7a1bb72ed97cc0a1f442714c097",
+    "python/motion_access.py": "d4b14d0174957ed706c45056262b310dc1f2dd74b3583db781a50bc77891cffe",
+    "python/motion_calibration.py": "9bdd575540f7690d6330c60835bf670203d3c91f92d3466f1a93981a9d7804a6",
     "python/policy.py": "15138c21a8197bf2f3426f472b968816aaa5bf3951db4b31b79a6aad53e53e4a",
     "python/proc.py": "b4d038bb5c9844284fbc6ad500ad907e619e39488ec3714f6c2cddfba7fdf488",
     "python/recovery.py": "acdd1201616d42c57073d69a1186df948994e98c0c7cd9e4998a5fb6184b8d7c",
     "python/rl_core.py": "11aac0dfba063e9c7d4041e240d0de82ef0b67c2894ca23d3fb35d11416e6270",
     "python/runtime_gains.py": "9dbaf0550e8e515bf99a3dc94d086350d8a2c9c759b160723aea1da627a3c7a7",
-    "python/speech_mouth.py": "5d3081197477b55c9f072974958911b3e38e4e5eed4d44612963a4f09dacbfd8",
+    "python/speech_mouth.py": "4d896ec8746cccdc9ab85fd2bfa3e51eb2af02389b5fbc9e4d9c94fa5daf17e1",
     "python/standing_imu.py": "5c80b2c02244acb7ad7d13dad21a4e01f341bb5af896594e4184490e910c5ddb",
     "python/voice_region.py": "fc0c6c829e1f521203078f991953270df3e6cc67a00377cbf82de0dd04a18a41",
     "python/wire.py": "b3a67f2cf10c60e5419a4a120e5f771b84a51b8c741aee5a7110f0692fa35b48",
@@ -113,7 +113,10 @@
     "python/servo_feedback_log.py": "4f4981376fcaedf58d6e5682f31876a6666b6b53a523707f716ed1132deacb0b",
     "python/stall_recovery.py": "2c0222f80f555cc0824051766122c1971901f9cf40875979187269a8e962737b",
     "python/roulade_recorder.py": "82b6c9de3c28e9a5057c6d40939fce6c1d19b9976b9156bd42a232cdfb2ee317",
-    "python/xgoduck_headstand.onnx": "07ff30f601e8c61ddd8d39aff9b97862f2d89323b83f3298931a9a0c81a213af"
+    "python/xgoduck_headstand.onnx": "07ff30f601e8c61ddd8d39aff9b97862f2d89323b83f3298931a9a0c81a213af",
+    "python/xgoduck_oneleg.onnx": "8882105f995c7e4a0e45707bf5eb1cc7b0c8ed54013d3367a3a23dfc034d3a01",
+    "python/oneleg.py": "2134735f94dce907f3ab291a5bc98d231d0d62b62bb1032689a12e708ae3f023",
+    "python/xgoduck_run.onnx": "f24eb6c917807a31f2c44e6345698ba458d84f5683171167a586ff690c0c3627"
   },
   "stable_exact_files": [
     "assets/imu-calibration-pose.png",
@@ -130,7 +133,7 @@
     "receive_cal_reply": "a6db3b0414e68c50f056f675fa804b152c78441370fa533efc6de8a4a6049c99",
     "_require_feedback": "955cbde1afe477c319a8c232bc30c951a6dabf194acbc8c889d70f23ca990934",
     "_disarm_now": "7661a978f0e0473291b665001b09b55896fa27429c49839c30a9d7f803baefac",
-    "_models": "28657c85d52a860920d9c437208d898324246beb0db427aa0bc1493a80d0fd94",
+    "_models": "93bcb41924ef8d5803b022ff237634f7d5cd1c8a36ad60485ddf21845dcc3f6a",
     "_standard_models": "ecee73819a3fc1c9d55a3f887f74c4f4f8f280a286f71588559fb73853333111",
     "_apply_alphas_locked": "64aecf266dcd4f6ccc4a2cc3e854a1fb49722230f42a7c3ae1bde2a20042c43c",
     "set_action_alphas": "2644a211d4cf38a05817655cce4b6dfd3bca5ce41a561189bc60a7735cf66920",
@@ -150,8 +153,8 @@
     "receive_voltage": "7bcbd72a5dbaafcf2712d953b12deca0d3981976b0ac9cc14af4fa64e6ccf802",
     "_heading_motion_locked": "768822beff49394bc2f6e143dc881c60d0c755ce18d9446aab7bf76082347dde",
     "set_heading_hold": "107a91b6664d486efb6d99c7e2b1a1343e634e7f4c2074c19db436a53e5d8b6a",
-    "_queue_action_locked": "311291f8daf63ef3b69c6db7cdcda5764e45fe6d195a5b91f41e15d1dc02d5c4",
-    "_advance_preparation_locked": "77447ed3c4215078c3c8122c919f9812b7913f5e43aca3ea6e4dd73c5f8a7b1c",
+    "_queue_action_locked": "81e9a59289be50732837cc5dcc3b73f9027980a515fe8bdd6c570b98ce911213",
+    "_advance_preparation_locked": "d83fc4d4a8abc789c2e64a0f94a6e1527dc4c9075e5afd8436ae1d3aef9b4134",
     "_cancel_preparation_locked": "641e9c99d8ff10ef622f239f86d6b2eb312909f4d84bf0281b8eab233a3e44be",
     "_cancel_actions_locked": "29a1b287c8339095c611b2cb2ee9a8fc7433a6da7437eb87e5d84e4b8db4dac9",
     "_record_roulade_frame_locked": "4a02c1d88c32896321cbb28e44d4beb3e922da252b3f577c1dcbe2032d90b971",
@@ -183,7 +186,7 @@
   "preserved_sha256": {
     "assets/app-version.css": "cad7571420502b29b7f05706b493633b2c96d2ee89ec678cec8d659cda6e9a84",
     "assets/app-version.js": "29d82533841c21eee4b7bac3aef6038d926a03f2c3779af5fda5411d8e394294",
-    "assets/mobile-i18n.js": "ab37a4aa2fd3e81508e9260914bd007483b53155552010d28f66cdaa82a978ce",
+    "assets/mobile-i18n.js": "775f89df6978e4dd36712c0cc02126fd01b8d6341ece44c552d1f04565ee1435",
     "assets/mobile-tof.css": "4bd3284979dc3d348dca7fe031244703819b379db390900629a5b526370a165d",
     "assets/mobile-tof.js": "d89e7999967554529a92b32aff6d6b476e3c0a468dededf934199a37a6677b93",
     "python/tof_status.py": "9088d2aa027528d608de1513cc889a2ce92ad954342221739b9780aabb2d6fb9",
@@ -191,8 +194,8 @@
     "assets/camera.js": "55178712a1d151347873f45802a75276b6913d7a079a05cf26f1cb837b30d5e9",
     "assets/gamepad.css": "11f16e0489747b82907b94f0f191a7eac646f632320f18dc6a68406b8efbc585",
     "assets/gamepad.html": "bba0e183a2b3e3238c2a05aadf44144099da70b0acf1e1094a104a4044d6fed4",
-    "assets/gamepad.js": "c4af8d1cf9e382a6bed45e4be6c347375ea92dc204f2da46b64ca53c562c74ff",
-    "assets/gamepad-i18n.js": "07323c4ec4f5e96f2ea1fff4a8eb498cde19fe2cca71da35ab3d0531efd47c20",
+    "assets/gamepad.js": "fea23790ccd12267a3155126ec3c3aa5ac013d4cea89094e2a7c2b7cae3508fc",
+    "assets/gamepad-i18n.js": "a69282fbb14d0a9f7b733175bbff1ca32fe2f94a8e543bbf1a2e99ff6a96dff2",
     "assets/media-audio.js": "bb4cb14b4a14da30b9c944f4ffbf2e38532353c3d653ffabbeb51f349e0ea57a",
     "assets/media-camera.js": "b4cb248ab6050dcc4ea793164d128ea27ce0c9cf2444149bab8884fb984fbc09",
     "assets/media.css": "744d80290bf3d404520fc865d4b8f0bd318b0a730e2dc3f3c4b0202900076198",
@@ -201,9 +204,9 @@
     "assets/mobile-icon.svg": "722df2455afe3e2ee47743e8ab371b5138299574c41aec5e56f103f3df081727",
     "assets/mobile-pcm.js": "2521318e650247b2a7b43f8a99569cb45ff5cba1efb00276fc985e35cf0fa2de",
     "assets/mobile.css": "d2f77912e3c5b4e1629f214da95b8a7055070aede8195924cd3ca36182a2c2f5",
-    "assets/mobile.html": "d0d8005433ae7d7f47f73ddad1c38915d983d7b45d5195b5588bec3efba862c3",
+    "assets/mobile.html": "206b52fd0997441c7680281861fc01fd39082d1c0832271574540eb70c4e9df0",
     "assets/mobile.js": "5065deeec5c7b5b8eab6b8d3e1995e6b7a4f450121e54e329d846db152295a68",
-    "assets/mobile-motion.js": "33f0db51c121582e698f1976dfcea0512da3dfaad7593407092ded3dd17145fe",
+    "assets/mobile-motion.js": "9ef1f845bcff80165678f9a5ebac6385b6fb6d1f6ba07b147429af28472902be",
     "assets/mobile.webmanifest": "2194fa670294844db7bd82cd5d8f3c3dc222633642caa3fc31e7f34c854f4c9f",
     "assets/usb-role.js": "431f8e1a3e6dd1b933969e30592a79b83a5f4ff7f972fca10e762490d71938ab",
     "python/app_paths.py": "9f854ee38ff303c435b337585a951f68bc811b393744fc1924cdf4ba121c763b",
@@ -1011,6 +1014,7 @@
       "python/speech_mouth.py": "3ec49c08a75f307010dde65c4aa48fb90458fb9a4479aacf0dfbefdadfe0b9bc",
       "assets/mobile-i18n.js": "eed63ae48e0d63bd6d8b61a43a3099a0d665495d3d8c3cbd263905dad3ead0c8",
       "assets/gamepad.js": "69102a025a8cb5c62cee13622864dd1074b097c65381e80d629e7d559b84e11e",
+      "assets/gamepad-i18n.js": "07323c4ec4f5e96f2ea1fff4a8eb498cde19fe2cca71da35ab3d0531efd47c20",
       "assets/mobile.html": "6a3399ff52749ff0200dbb5075019a23e924ba43fe8171758f65942296d0322c",
       "assets/mobile-motion.js": "66f81c5aeed3560051aae317066df50a510114b7c176ae0d1dd5035185b219e3"
     },
@@ -1018,8 +1022,30 @@
       "_models": "2ed0147f74f6779ddd2a56db41a9731e97f4cd8a34131843d769c17990cdf503",
       "_keep_warm_idle": "011e535f5ca5b5b8ac44eea1920b79f0e367d5f9ae56e45f7abdb6da14976c45",
       "_heading_motion_locked": "15d5839715947f1a09fdb2424d647af238778edc13262d7d8e373216a1e4498e",
+      "_queue_action_locked": "311291f8daf63ef3b69c6db7cdcda5764e45fe6d195a5b91f41e15d1dc02d5c4",
       "_advance_preparation_locked": "22e4b207f19513bbe81846d294337ec9c5a4ea3e99455deab79a8cfceb535735",
       "_cancel_actions_locked": "fe5a352cdae93e281bba697f560c55a73ceb03e54c284899b0d81cf911274428"
     }
+  },
+  "oneleg_overlay": {
+    "date": "2026-12-23",
+    "scope": "Add a one-leg show: balance on either foot while the free leg moves behind the body (twist = [p, side, 0]). Shares phases and hand-over with the headstand. Other actions, models, MCU firmware and wire formats are unchanged.",
+    "guide": "docs/oneleg.md",
+    "added": [
+      "python/xgoduck_oneleg.onnx",
+      "python/oneleg.py",
+      "docs/oneleg.md",
+      "tests/test_oneleg.py"
+    ]
+  },
+  "run_overlay": {
+    "date": "2026-12-23",
+    "scope": "Add a running mode with its own policy (twist = [vx, 0, wz]). Other actions, models, MCU firmware and wire formats are unchanged.",
+    "guide": "docs/run.md",
+    "added": [
+      "python/xgoduck_run.onnx",
+      "docs/run.md",
+      "tests/test_run.py"
+    ]
   }
 }

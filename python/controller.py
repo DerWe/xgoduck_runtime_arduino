@@ -7,6 +7,7 @@ import secrets
 import threading
 import time
 from statistics import median
+import oneleg
 from policy import Policy
 from runtime_gains import RECOMMENDED_GAINS
 from recovery import Recovery
@@ -86,6 +87,14 @@ HEADSTAND_SETTLE_FRAMES = 20
 HEADSTAND_SETTLE_HIP_DEG = 8.0  # hip yaw and roll
 HEADSTAND_SETTLE_LEG_DEG = 16.0  # hip pitch, knee and ankle
 HEADSTAND_STANCE_TIMEOUT_S = 2.0  # upright and calm, but feet not in place: use get-up
+# One-leg show. Shares the headstand's phases, interlocks and hand-over to walk.
+ONELEG_ALPHA = 0.22  # Trained with 0.15-0.30, seeded from the measured pose.
+ONELEG_LOST_GZ = -0.60  # The trunk leans ~28 deg on purpose; 53 deg is a fall.
+ONELEG_LOST_S = 0.10
+# The one-leg model balances with a leg inside the trunk, the running model runs lopsided in a
+# squat and grazes the trunk. Both came from a simulation without contact between these parts.
+# Remove a name once its retrained model is in place.
+LOCKED_TRICKS = ('oneleg', 'run')
 CONTROL_PERIOD = 1.0 / 50.0
 IMU_CALIBRATION_SETTLE_S = .5
 IMU_CALIBRATION_MAX_RETRIES = 10
@@ -107,11 +116,21 @@ SERVO_FEEDBACK_GRACE_US = 150_000
 FEEDBACK_HOLD_S = .15
 FEEDBACK_HOLD_REASON = 'STM32 feedback timed out; motion paused, holding last targets'
 IMU_DISARM_REASON = 'sensor feedback lost; disarmed'
-HEADSTAND_BUSY = 'finish the headstand first'
+HEADSTAND_BUSY = 'finish the balance trick first'
 BRIDGE_STALL_S = 1.
 BRIDGE_RECOVERY_REASON = 'STM32 Bridge is reconnecting. 运动通信恢复中，请稍后重试。'
 ACTION_PREPARE_S = 0.2
 ACTION_PREPARE_TIMEOUT_S = 0.5
+# Run mode: a second policy takes over while the stick points forward.
+RUN_VMIN, RUN_VMAX = 0.35, 0.6  # m/s at the lightest and the full stick. Below 0.3 the policy only stands.
+RUN_ALPHA = 0.10  # Trained with 0-0.2.
+RUN_ACCEL = 0.8  # m/s^2, same ramp as in training.
+# Impacts tilt the accelerometer's idea of down by about 8 degrees while running,
+# so the gyro carries the estimate longer (0.3 s otherwise).
+RUN_GRAVITY_TAU = 2.0  # s
+RUN_SETTLE_S = 0.6  # Stand on the running policy this long before Walk takes over.
+# The duck brakes into a lunge. Fade to the Walk targets instead of tearing the feet together.
+RUN_BLEND_S = 0.8
 ROLLER_YAW_LIMIT = 0.45  # rad/s, symmetric in Roller mode.
 ROLLER_VX_ACCEL_LIMIT = 0.50  # Soft-start accel slew rate (units/s); zero delay on release/brake.
 VOICE_TWIST_KEEP = 0.75 ** (CONTROL_PERIOD / 0.05)  # Match 9527's 50 ms 0.75/0.25 smoothing at 50 Hz.
@@ -206,6 +225,9 @@ class RollerStopPose:
 
 
 class Controller:
+    run_policy, run_mode, _run_active, _run_vx, _run_still_since = None, False, False, 0.0, 0.0
+    _run_blend_from, _run_blend_at = None, 0.0  # Last running targets, start of the fade to Walk.
+
     def __init__(self, bridge, *, imu_calibration_path=None):
         self.bridge = bridge
         self.lock = threading.RLock()
@@ -231,6 +253,17 @@ class Controller:
         self.roller_policy.set_action_alphas(leg=0.4, head=0.5)
         self.model_message += '; ' + message
         self.roller_mode = False
+        self.run_policy = Policy()
+        ok, message = self.run_policy.load('xgoduck_run.onnx', use_model_home=True)
+        if not ok:
+            raise RuntimeError(message)
+        self.run_policy.action_scale = 1.0
+        self.run_policy.set_action_alphas(leg=RUN_ALPHA, head=RUN_ALPHA)
+        self.run_mode = False
+        self._run_active = False
+        self._run_blend_from = None
+        self._run_vx = 0.0
+        self._run_still_since = 0.0
         self._roller_pose = None
         self._roller_glide_result = None
         self._roller_stride = None
@@ -276,6 +309,14 @@ class Controller:
         self.model_message += '; ' + message
         self.headstand_policy.action_scale = 1.0
         self.headstand_policy.set_action_alphas(leg=HEADSTAND_ALPHA, head=HEADSTAND_ALPHA)
+        self.oneleg_policy = Policy()
+        ok, message = self.oneleg_policy.load('xgoduck_oneleg.onnx', use_model_home=True)
+        if not ok:
+            raise RuntimeError(message)
+        self.model_message += '; ' + message
+        self.oneleg_policy.action_scale = 1.0
+        self.oneleg_policy.set_action_alphas(leg=ONELEG_ALPHA, head=ONELEG_ALPHA)
+        self.balance_trick = 'headstand'  # which trick headstand_phase belongs to
         self.recovery = Recovery(period_s=CONTROL_PERIOD)
         self.stall = StallRecovery()
         self._last_policy_file = None
@@ -620,7 +661,7 @@ class Controller:
             self._imu_source_us = fb.imu_us
             bias_active = (
                 self._imu_record is not None and self.mode in ('shadow', 'policy')
-                and not self.roller_mode
+                and not self.roller_mode and not self._run_active
                 and self.recovery.phase == 'walk' and not self.pick_active
                 and not (self._roulade_on(now) and self.action_preparation is None)
                 and self.sitstand_phase == 'idle' and self.headstand_phase == 'idle'
@@ -639,6 +680,7 @@ class Controller:
                     target_bias if abs(delta) <= max_step
                     else prev_bias + math.copysign(max_step, delta)
                 )
+            self.filter._imu.gravity_tau_s = RUN_GRAVITY_TAU if self._run_active else self.filter.gravity_tau_s
             self.filtered = self.filter.update(fb.acc, fb.gyro, fb.angles, fb.velocities,
                 timestamp=now, imu_timestamp=self._imu_source_time, imu_ok=fb.imu_ok)
             if self.filtered['imu_fusion_updated']:
@@ -937,6 +979,7 @@ class Controller:
                     self.policy.reset_action_filter()
                     self.policy.warm(1)
                 self.roller_mode = enabled
+                self.run_mode = False
                 self.stall.clear_candidates()  # Start the new mode with fresh alarm evidence.
                 self._roller_stride = None
                 self._finish_roller_glide_locked('interrupted')
@@ -955,9 +998,50 @@ class Controller:
                         action_scale=self.policy.action_scale, action_alpha=self.policy.action_alpha,
                         action_alpha_head=self.policy.action_alpha_head)
 
+    def set_run_mode(self, enabled):
+        """Forward stick runs instead of walking. Everything else stays with Walk."""
+        if not isinstance(enabled, bool):
+            raise ValueError('run enabled must be true or false')
+        with self.lock:
+            if enabled and 'run' in LOCKED_TRICKS:
+                raise ValueError('running is locked until its model is retrained')
+            if enabled and self.roller_mode:
+                raise ValueError('turn off skating mode before running')
+            self.run_mode = enabled  # Switched off while running: brakes first, then Walk.
+            return self._run_status_locked()
+
+    def _run_status_locked(self):
+        return dict(enabled=self.run_mode, active=self._run_active, speed=self._run_vx,
+                    max_speed=RUN_VMAX, model=getattr(self.run_policy, 'file', None))
+
+    def _run_limit(self, speed):
+        return speed  # The app adds the forward obstacle limit.
+
+    def _run_drive_locked(self, twist, source, now):
+        """Forward speed for the running policy, or None while Walk drives."""
+        want = 0.0
+        if self.run_mode and source in ('web', 'cockpit', 'gamepad') and twist[0] > 0.0:
+            want = self._run_limit(RUN_VMIN + (RUN_VMAX - RUN_VMIN) * min(1.0, twist[0] / 0.2))
+        if not self._run_active:
+            if want == 0.0 or self.policy_needs_reset or self._run_blend_from:
+                return None
+            self._run_active, self._run_vx = True, 0.0
+        step = RUN_ACCEL * CONTROL_PERIOD
+        self._run_vx += min(step, max(-step, want - self._run_vx))
+        if want or self._run_vx:
+            self._run_still_since = now
+        elif now - self._run_still_since >= RUN_SETTLE_S:
+            self._run_active = False
+            self._run_blend_from, self._run_blend_at = list(self.last_action), now
+            return None
+        return self._run_vx
+
     def _models(self):
         return (*self._standard_models(), self.roller_policy, *self.kick_policies.values(),
-                self.headstand_policy)
+                self.headstand_policy, self.oneleg_policy, self.run_policy)
+
+    def _balance_policy(self):
+        return self.oneleg_policy if self.balance_trick == 'oneleg' else self.headstand_policy
 
     def _standard_models(self):
         return (self.walk_policy, self.getup_policy, self.pick_policy, self.roulade_policy,
@@ -1017,6 +1101,8 @@ class Controller:
     def _queue_action_locked(self, name, policy, now):
         if self.action_preparation:
             raise ValueError('wait for the current action to finish preparing')
+        if self._run_active or self._run_blend_from:
+            raise ValueError('stop running before starting another action')
         self.action_preparation = dict(name=name, policy=policy, requested_at=now,
                                        ready_at=now+ACTION_PREPARE_S, warm_passes=0)
         self.web_time = now
@@ -1045,9 +1131,12 @@ class Controller:
             with self.policy_lock:
                 self._apply_alphas_locked(ROULADE_ALPHA, ROULADE_ALPHA)
             self._roulade_timing['state'] = 'pending'
-        elif name == 'headstand':
+        elif name in ('headstand', 'oneleg'):
+            self.balance_trick = name
             self.headstand_phase = 'up'
             self._headstand_since = now
+            if name == 'oneleg':
+                self._headstand_inverted_at = now  # The show clock starts right away.
             self.twist, self.head, self.mouth = [0.0]*3, [0.0]*4, 0.0
         elif name in ('sit', 'stand'):
             if name == 'sit':
@@ -1248,55 +1337,74 @@ class Controller:
             self._headstand_calm_since = None
             self._headstand_result = reason
 
+    def _balance_phase(self, trick):
+        return self.headstand_phase if self.balance_trick == trick else 'idle'
+
+    def _balance_status_locked(self, now, trick):
+        phase, mine = self._balance_phase(trick), self.balance_trick == trick
+        balanced = self._headstand_inverted_at if mine else None
+        policy = self.oneleg_policy if trick == 'oneleg' else self.headstand_policy
+        return dict(phase=phase, active=phase != 'idle',
+                    balancing_s=now - balanced if balanced is not None and phase == 'up' else 0.0,
+                    hold_seconds=self._headstand_hold_s if mine else None,
+                    max_hold_seconds=HEADSTAND_MAX_HOLD_S, result=self._headstand_result if mine else None,
+                    model=policy.file, action_alpha=policy.action_alpha)
+
     def _headstand_status_locked(self, now):
-        balanced = self._headstand_inverted_at
-        return dict(phase=self.headstand_phase, active=self.headstand_phase != 'idle',
-                    balancing_s=now - balanced if balanced is not None and self.headstand_phase == 'up' else 0.0,
-                    hold_seconds=self._headstand_hold_s,
-                    max_hold_seconds=HEADSTAND_MAX_HOLD_S, result=self._headstand_result,
-                    model=self.headstand_policy.file, action_alpha=self.headstand_policy.action_alpha)
+        return self._balance_status_locked(now, 'headstand')
+
+    def set_oneleg(self, action, hold_s=None):
+        """'up' starts the one-leg show, which repeats until 'down'."""
+        return self._set_balance('oneleg', 'one-leg show', self.oneleg_policy, action, hold_s)
 
     def set_headstand(self, action, hold_s=None):
         """'up' goes into the headstand and stays there, 'down' comes back.
 
         ``hold_s`` optionally comes back by itself after that time.
         """
+        return self._set_balance('headstand', 'headstand', self.headstand_policy, action, hold_s)
+
+    def _set_balance(self, trick, label, policy, action, hold_s):
         if action not in ('up', 'down'):
-            raise ValueError('headstand action must be up or down')
+            raise ValueError(f'{label} action must be up or down')
         hold_s = None if hold_s is None else float(hold_s)
         if hold_s is not None and not 0.5 <= hold_s <= HEADSTAND_MAX_HOLD_S:  # also rejects NaN
-            raise ValueError(f'headstand hold must be 0.5 to {HEADSTAND_MAX_HOLD_S:g} seconds')
+            raise ValueError(f'{label} hold must be 0.5 to {HEADSTAND_MAX_HOLD_S:g} seconds')
         with self.lock:
             now = time.monotonic()
             if action == 'down':
                 pending = self.action_preparation
-                if pending and pending['name'] == 'headstand':
+                if pending and pending['name'] == trick:
                     self._cancel_preparation_locked()
-                elif self.headstand_phase == 'idle':
-                    raise ValueError('no headstand is active')
-                self._headstand_down_locked(now, 'requested')
-                return self._headstand_status_locked(now)
+                elif self._balance_phase(trick) == 'idle':
+                    raise ValueError(f'no {label} is active')
+                else:
+                    self._headstand_down_locked(now, 'requested')
+                return self._balance_status_locked(now, trick)
+            if trick in LOCKED_TRICKS:
+                raise ValueError(f'{label} is locked until its model is retrained')
             self._require_motion_available()
             self._check_imu_idle_locked()
             if self.mode not in ('shadow', 'policy'):
-                raise ValueError('headstand requires shadow/policy mode')
+                raise ValueError(f'{label} requires shadow/policy mode')
             if self.roller_mode:
-                raise ValueError('turn off skating mode before the headstand')
+                raise ValueError(f'turn off skating mode before the {label}')
             fb = self._require_feedback(LEG_FEEDBACK_MASK)
             if now-self.rx_time + elapsed_us(fb.sample_us, fb.imu_us)/1e6 > IMU_STALE_S:
                 raise ValueError('IMU feedback is stale')
             if not self.filtered or not self.filtered['imu_fusion_ready']:
-                raise ValueError('wait for IMU feedback before the headstand')
+                raise ValueError(f'wait for IMU feedback before the {label}')
             if (self.recovery.phase != 'walk' or self.recovery.angle_deg is None
                     or self.recovery.angle_deg > Recovery.STAND_DEG or self.pick_active
                     or self._roulade_on(now) or self.sitstand_phase != 'idle'
                     or self.kick_until or self.headstand_phase != 'idle'):
-                raise ValueError('headstand only while standing upright with no other action')
-            self._queue_action_locked('headstand', self.headstand_policy, now)
+                raise ValueError(f'{label} only while standing upright with no other action')
+            self._queue_action_locked(trick, policy, now)
+            self.balance_trick = trick
             self._headstand_hold_s = hold_s
             self._headstand_result = None
             self.twist = [0.0]*3
-            return dict(self._headstand_status_locked(now), preparing=True)
+            return dict(self._balance_status_locked(now, trick), preparing=True)
 
     def _step_headstand_locked(self, now, filt, valid):
         """Advance the headstand; return True when standing again (hand over to walk)."""
@@ -1304,6 +1412,20 @@ class Controller:
             return False
         gx, gy, gz = filt['grav']
         elapsed = now - self._headstand_since
+        if self.balance_trick == 'oneleg':
+            if gz <= ONELEG_LOST_GZ:
+                self._headstand_lost_since = None
+            elif self._headstand_lost_since is None:
+                self._headstand_lost_since = now
+            elif now - self._headstand_lost_since >= ONELEG_LOST_S:
+                self._stop_headstand_locked('balance_lost')  # Normal fall detection takes over.
+                return False
+        if self.headstand_phase == 'up' and self.balance_trick == 'oneleg':
+            if self._headstand_hold_s is not None and elapsed >= self._headstand_hold_s:
+                self._headstand_down_locked(now, 'completed')
+            elif elapsed >= HEADSTAND_MAX_HOLD_S:
+                self._headstand_down_locked(now, 'time_limit')
+            return False
         if self.headstand_phase == 'up':
             if gz >= HEADSTAND_INVERTED_GZ and self._headstand_inverted_at is None:
                 self._headstand_inverted_at = now
@@ -2290,6 +2412,7 @@ class Controller:
             self._check_roller_glide_locked(now)
             mode, generation = self.mode, self.generation
             drive_source = self.input_source
+            run_handoff = None  # Policy that drove until now when Walk and Run change over.
             twist, head, mouth = list(self.twist), list(self.head), self.mouth
             rolling = self._roulade_on(now) and self.action_preparation is None
             if rolling and phase != 'walk':
@@ -2300,9 +2423,14 @@ class Controller:
             kicking = bool(self.kick_until) and phase == 'walk'
             inverting = self.headstand_phase != 'idle' and phase == 'walk'
             if inverting:
-                twist = [1.0 if self.headstand_phase == 'up' else 0.0, 0.0, 0.0]
+                if self.headstand_phase != 'up':
+                    twist = [0.0]*3
+                elif self.balance_trick == 'oneleg':
+                    twist = oneleg.show_twist(now - self._headstand_since)
+                else:
+                    twist = [1.0, 0.0, 0.0]
                 head, mouth = [0.0]*4, 0.0
-                selected = self.headstand_policy
+                selected = self._balance_policy()
             elif kicking:
                 twist, head, mouth = [0.0]*3, [0.0]*4, 0.0
                 selected = self.kick_policies[self.kick_side]
@@ -2336,6 +2464,13 @@ class Controller:
                     twist = list(smoothed)
                 else:
                     self._voice_twist_cmd = [0.0, 0.0, 0.0]
+                if selected is self.walk_policy and mode in ('shadow', 'policy'):
+                    was_running = self._run_active
+                    run_vx = self._run_drive_locked(twist, drive_source, now)
+                    if run_vx is not None:
+                        selected, twist, head = self.run_policy, [run_vx, 0.0, twist[2]], [0.0]*4
+                    if self._run_active != was_running:
+                        run_handoff = self.walk_policy if self._run_active else self.run_policy
                 if selected is self.roller_policy:
                     head = [0.0]*4
                     target_vx = twist[0]
@@ -2356,6 +2491,11 @@ class Controller:
                     self._roller_vx_cmd = 0.0
             if selected is not self.roller_policy:
                 self._roller_vx_cmd = 0.0
+            if selected is not self.run_policy:
+                self._run_active, self._run_vx = False, 0.0  # Fall, torque off or mode change.
+            if (selected is not self.walk_policy or mode != 'policy'
+                    or now - self._run_blend_at >= RUN_BLEND_S):
+                self._run_blend_from = None
             sitstand_phase = self.sitstand_phase if selected is self.sitstand_policy else 'idle'
             if sitstand_phase != 'sit':
                 self._sit_started_at = 0.0
@@ -2380,7 +2520,7 @@ class Controller:
                 roulade_alphas = None
             drive_twist = tuple(twist)
             twist[2] = self.heading.command(valid and self._heading_motion_locked(now), twist)
-            reset_policy = self.policy_needs_reset
+            reset_policy = self.policy_needs_reset or run_handoff is not None
             sit_seed_deg = None
             headstand_seed_deg = ([float(fb.angles[int(i)]) for i in POLICY_INDEX]
                                   if reset_policy and inverting and fb else None)
@@ -2411,12 +2551,16 @@ class Controller:
                     selected.reset_action_filter()
                     sel_filt = getattr(selected, '_act_filt', None)
                     ss_filt = getattr(self.sitstand_policy, '_act_filt', None)
-                    if headstand_seed_deg is not None and selected is self.headstand_policy:
+                    if headstand_seed_deg is not None and selected in (self.headstand_policy, self.oneleg_policy):
                         # Training starts the filter at the current joint pose.
                         sel_filt[:] = [math.radians(d - float(h)) / selected.action_scale
                                        for d, h in zip(headstand_seed_deg, selected.home_deg)]
+                    elif run_handoff is not None:
+                        # Continue from the last target of the other gait.
+                        last_deg = run_handoff.home_deg + math.degrees(1.0) * run_handoff.action_scale * run_handoff._act_filt
+                        sel_filt[:] = (last_deg - selected.home_deg) * (math.radians(1.0) / selected.action_scale)
                     elif headstand_handoff and selected is self.policy and selected.action_scale > 0:
-                        hs = self.headstand_policy
+                        hs = self._balance_policy()
                         last_deg = hs.home_deg + math.degrees(1.0) * hs.action_scale * hs._act_filt
                         sel_filt[:] = (last_deg - selected.home_deg) * (math.radians(1.0) / selected.action_scale)
                     elif (sitstand_handoff and selected is self.policy
@@ -2443,6 +2587,8 @@ class Controller:
                 else:
                     action = selected.infer(*observations)
                     target = selected.action_to_deg(action)
+                    if selected is self.oneleg_policy:
+                        target = oneleg.limit_targets(target)
             finish = time.monotonic()
             with self.lock:
                 self.inferred += 1; self.infer_times.append(finish)
@@ -2469,6 +2615,9 @@ class Controller:
                 target = list(target)
                 if self._roller_pose and selected is self.roller_policy:
                     self._roller_pose.apply(target, time.monotonic())
+                if self._run_blend_from:
+                    share = (now - self._run_blend_at) / RUN_BLEND_S
+                    target = [a + (b - a) * share for a, b in zip(self._run_blend_from, target)]
                 target[MOUTH_INDEX] = mouth
             if fb is None: return
             self.last_action = list(target)
@@ -2487,7 +2636,7 @@ class Controller:
                     servo_volts=vpkt['volts'] if vpkt else None,
                     timing_state=self._roulade_timing.get('state'),
                     sitstand_phase=(self.sitstand_phase if self.headstand_phase == 'idle'
-                                    else 'headstand_' + self.headstand_phase))
+                                    else self.balance_trick + '_' + self.headstand_phase))
             if (inferring and command_mode == POLICY and selected is self.roller_policy
                     and self._roller_pose is None):
                 self._roller_stride = (drive_source, time.monotonic(), drive_twist)
@@ -2616,7 +2765,8 @@ class Controller:
                 pick=dict(active=self.pick_active),
                 roulade=dict(active=self._roulade_on(now)),
                 sitstand=dict(active=self.sitstand_phase != 'idle', phase=self.sitstand_phase),
-                headstand=dict(active=self.headstand_phase != 'idle', phase=self.headstand_phase),
+                **{trick: dict(active=self._balance_phase(trick) != 'idle', phase=self._balance_phase(trick))
+                   for trick in ('headstand', 'oneleg')},
                 right_kick=dict(active=bool(self.kick_until) and self.kick_side == 'right'),
                 left_kick=dict(active=bool(self.kick_until) and self.kick_side == 'left'),
             )
@@ -2716,6 +2866,7 @@ class Controller:
                 result['sitting_calibration'] = dict(retry=self.sitting_calibration_retry,
                                                      max_retries=SITTING_CALIBRATION_RETRIES)
             result['heading_hold'] = self.heading.status()
+            result['run'] = self._run_status_locked()
             result['roller'] = dict(enabled=self.roller_mode, model=self.roller_policy.file,
                                     stop_pose_active=bool(self._roller_pose and self._roller_pose.phase != 'holding'),
                                     stop_phase=self._roller_pose.phase if self._roller_pose else 'idle',
@@ -2759,11 +2910,12 @@ class Controller:
                                     timing=self._roulade_timing_locked(now))
             result['sitstand'] = self._sitstand_status_locked(now)
             result['headstand'] = self._headstand_status_locked(now)
+            result['oneleg'] = self._balance_status_locked(now, 'oneleg')
             result['right_kick'] = self._kick_status_locked(now, 'right')
             result['left_kick'] = self._kick_status_locked(now, 'left')
             if self.mode in ('shadow','policy'):
                 if self.headstand_phase != 'idle' and self.recovery.phase == 'walk':
-                    result['active_model'] = self.headstand_policy.file
+                    result['active_model'] = self._balance_policy().file
                 elif self.kick_until and self.recovery.phase == 'walk':
                     result['active_model'] = self.kick_policies[self.kick_side].file
                 elif self.sitstand_phase != 'idle' and self.recovery.phase == 'walk':
@@ -2773,7 +2925,7 @@ class Controller:
                 elif self.pick_active and self.recovery.phase == 'walk':
                     result['active_model'] = self.pick_policy.file
                 elif self.recovery.phase == 'walk':
-                    result['active_model'] = self.policy.file
+                    result['active_model'] = (self.run_policy if self._run_active else self.policy).file
                 else:
                     result['active_model'] = self.getup_policy.file
             else:

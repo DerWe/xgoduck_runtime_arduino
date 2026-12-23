@@ -920,7 +920,7 @@ class BaselineTest(unittest.TestCase):
             for key, value in light.items():
                 if key in ('servo_ids', 'motion_servo_ids', 'missing_joint_ids'):
                     self.assertEqual(list(value), full[key], key)
-                elif key in ('action_preparation', 'pick', 'roulade', 'sitstand', 'headstand', 'left_kick', 'right_kick'):
+                elif key in ('action_preparation', 'pick', 'roulade', 'sitstand', 'headstand', 'oneleg', 'left_kick', 'right_kick'):
                     for subkey, subval in value.items():
                         self.assertEqual(subval, full[key][subkey], f'{key}.{subkey}')
                 else:

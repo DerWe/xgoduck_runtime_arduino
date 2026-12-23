@@ -16,6 +16,8 @@
   const heldKeys = new Set();
   const portraitOrientation = window.matchMedia('(orientation: portrait)');
   const rollerSwitch = $('rollerMode');
+  const runSwitch = $('runMode');
+  let runBusy = false;
   let robot = null, gamepadActive = false, sequence = 0, gesture = null, pending = null, notice = null, noticeTimer;
   let rollerBusy = false, rollerRevision = 0;
   const deadzone = value => Math.abs(value) <= .15 ? 0 : value;
@@ -59,7 +61,7 @@
   function mode() {
     const exclusive = gamepadActive || robot?.input_source === 'gamepad' || ['calibrate','servo_debug'].includes(robot?.mode);
     const seated = robot?.sitstand?.phase === 'sit';
-    const active = ['pick','roulade','left_kick','right_kick','headstand'].find(kind => robot?.[kind]?.active)
+    const active = ['pick','roulade','left_kick','right_kick','headstand','oneleg'].find(kind => robot?.[kind]?.active)
       || (robot?.sitstand?.phase === 'stand' ? 'stand' : null);
     const usable = robot?.control_ready === true && !exclusive && !robot.battery?.low;
     const upright = usable && robot.enabled === true && !robot.fault_hold && robot.recovery?.phase === 'walk';
@@ -84,6 +86,12 @@
     rollerSwitch.title = t(state.seated ? 'rollerStandFirst' : 'rollerMode');
     rollerSwitch.disabled = typeof robot?.roller?.enabled !== 'boolean' || !state.usable || state.seated
       || !!state.active || busy || !!robot.arming || !!robot.action_preparation?.active || !!robot.imu_calibration?.active;
+    const running = robot?.run?.enabled === true;
+    runSwitch.setAttribute('aria-checked', String(running));
+    runSwitch.toggleAttribute('data-active', running);
+    runSwitch.dataset.i18n = running ? 'runOn' : 'runOff';
+    runSwitch.textContent = t(runSwitch.dataset.i18n);
+    runSwitch.disabled = typeof robot?.run?.enabled !== 'boolean' || !state.usable || runBusy || roller;
     $('moveStickLabel').textContent = t(roller ? 'moveStickRoller' : 'moveStick');
     $('keyboardStrafe').hidden = roller;
     sticks[0].pad.classList.toggle('roller-pad', roller);
@@ -92,8 +100,8 @@
       const kind = button.dataset.motion;
       const headAction = kind.startsWith('head_');
       button.disabled = kind === 'stop' ? !robot || state.exclusive
-        : (kind === 'stand' || kind === 'headstand') && state.active === 'headstand' ? !state.usable || busy || robot.headstand.phase === 'down'
-        : kind === 'headstand' ? !state.ready || busy || roller
+        : ['headstand','oneleg'].includes(state.active) && (kind === 'stand' || kind === state.active) ? !state.usable || busy || robot[state.active].phase === 'down'
+        : kind === 'headstand' || kind === 'oneleg' ? !state.ready || busy || roller
         : kind === 'stand' || kind === 'default_pose' ? !state.usable || !!state.active || busy || robot?.arming === true || !!robot?.action_preparation?.active
         : kind === 'sit' ? !state.canSit || busy
         : !state.ready || busy || roller && headAction;
@@ -155,6 +163,26 @@
     }
   }
   rollerSwitch.addEventListener('click', switchRoller);
+  runSwitch.addEventListener('click', async () => {
+    if (runSwitch.disabled) return;
+    const enabled = !robot.run.enabled;
+    release();
+    runBusy = true;
+    render();
+    try {
+      const response = await fetch('/api/run', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({enabled}), signal:AbortSignal.timeout(5000)
+      });
+      if (!response.ok || (await response.json()).enabled !== enabled) throw Error('Run mode not confirmed');
+      if (robot) robot = {...robot, run:{...robot.run, enabled}};
+    } catch {
+      showNotice({key:'runFailed'});
+    } finally {
+      runBusy = false;
+      render();
+    }
+  });
 
   function startGesture(source) {
     if (!gesture) {

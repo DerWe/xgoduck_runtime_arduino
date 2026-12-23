@@ -101,6 +101,9 @@ class WebControlTest(unittest.TestCase):
         c.roulade_policy = policy_mock('roulade.onnx')
         c.sitstand_policy = policy_mock('sitstand.onnx')
         c.headstand_policy = policy_mock('headstand.onnx')
+        c.oneleg_policy = policy_mock('oneleg.onnx')
+        c.run_policy = policy_mock('run.onnx')
+        c.balance_trick = 'headstand'
         c.left_kick_policy = policy_mock('left-kick.onnx')
         c.right_kick_policy = policy_mock('right-kick.onnx')
         c.kick_policies = {'left': c.left_kick_policy, 'right': c.right_kick_policy}

@@ -132,8 +132,10 @@ Models in `python/`:
 - `xgoduck_ballkick_left.onnx`
 - `xgoduck_ballkick_right.onnx`
 - `xgoduck_headstand.onnx` (see [headstand.md](headstand.md))
+- `xgoduck_oneleg.onnx` (see [oneleg.md](oneleg.md))
+- `xgoduck_run.onnx` (see [run.md](run.md))
 
-Each expects observation `[1, 61]` and emits action `[1, 14]`. All nine are loaded and warmed at startup. Spare time in the 50 Hz loop runs one dummy pass on an idle session so a switch does not pay a cold start.
+Each expects observation `[1, 61]` and emits action `[1, 14]`. All eleven are loaded and warmed at startup. Spare time in the 50 Hz loop runs one dummy pass on an idle session so a switch does not pay a cold start.
 
 Observation layout: gyro (rad/s), gravity, 14 joint positions relative to home, 14 joint velocities, previous action, twist (3), head (4), and six zeros.
 
@@ -145,7 +147,7 @@ Recovery, evaluated on the 50 Hz clock:
 - Left/right kick uses scale 1.0 and leg/head α = 0.2/0.2 for 0.4 s. Velocity/head/body commands stay zero. A fall cancels sit/stand or kick and enters recovery.
 - Pick, only from upright walk: command `[cos(2πφ), sin(2πφ), 0]` plus ten zeros, `φ` advances by `dt/4` (a 4 s cycle). The mouth opens to 30° and closes when φ ≥ 0.4.
 
-Ordinary action smoothing uses leg α = 0.35 on `[0:5]` and `[9:14]`, and head α = 0.45 on `[5:9]`. Roller uses leg/head α = 0.4/0.5. `prev_action` stores the raw network output and is cleared on a policy switch. IMU fusion uses source timestamps from the independent MCU IMU task. Gyro smoothing α = 0.5, joint-velocity α = 0.4, and gravity complementary-filter τ = 0.3 s. Accelerometer correction falls off when the norm leaves 1 g by more than about 20%; there is no gyro bias subtraction. QMI axes are mapped once in firmware and the host undoes the reference device mapping before fusion.
+Ordinary action smoothing uses leg α = 0.35 on `[0:5]` and `[9:14]`, and head α = 0.45 on `[5:9]`. Roller uses leg/head α = 0.4/0.5. `prev_action` stores the raw network output and is cleared on a policy switch. IMU fusion uses source timestamps from the independent MCU IMU task. Gyro smoothing α = 0.5, joint-velocity α = 0.4, and gravity complementary-filter τ = 0.3 s (2 s while the running policy drives, because foot impacts disturb the accelerometer). Accelerometer correction falls off when the norm leaves 1 g by more than about 20%; there is no gyro bias subtraction. QMI axes are mapped once in firmware and the host undoes the reference device mapping before fusion.
 
 The matching master protocol includes MCU-timestamped IMU data and separate loop/Bridge diagnostics. The packet ABI retains the disabled normal command TTL field. Following a feedback pause, Linux returns to inference-only if the MCU reports torque off or invalid IMU feedback. Explicit Stand, Policy or Hold with fresh feedback can arm again. The protocol uses DISARM/ARM/POLICY/HOLD. Calibration and servo setup use the independent heartbeat guards described above.
 

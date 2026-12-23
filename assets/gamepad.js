@@ -8,8 +8,8 @@
     duck_chirp: 'duckChirp', duck_coo: 'duckCoo', duck_wheee: 'duckWheee'
   };
   const actions = {
-    walk: 'gamepadWalk', hold: 'modeHold', off: 'torqueOff', pick: 'actionPick', roulade: 'actionRoll', headstand: 'actionHeadstand',
-    sit: 'actionSit', roller: 'gamepadRoller', left_kick: 'actionKickLeft', right_kick: 'actionKickRight', ...sounds
+    walk: 'gamepadWalk', hold: 'modeHold', off: 'torqueOff', pick: 'actionPick', roulade: 'actionRoll', headstand: 'actionHeadstand', oneleg: 'actionOneLeg',
+    sit: 'actionSit', roller: 'gamepadRoller', run: 'gamepadRun', left_kick: 'actionKickLeft', right_kick: 'actionKickRight', ...sounds
   };
   const buttonLabels = {
     south: ['A / bottom', 'A / 下方键'], east: ['B / right', 'B / 右侧键'],
@@ -45,6 +45,7 @@
     'Gamepad input is not available.': 'gamepadNoInput',
     'Stand Duck up before using this action.': 'gamepadStandBeforeAction',
     'stand up before switching roller mode': 'rollerStandFirst',
+    'turn off skating mode before running': 'gamepadRunNoRoller',
     'stand up before switching to walk': 'gamepadStandFirst',
     'kick requires shadow/policy mode': 'gamepadKickInWalk',
     'MCU feedback is stale': 'gamepadFeedback',
@@ -52,7 +53,9 @@
     'IMU feedback is stale': 'gamepadFeedback',
     'wait for IMU feedback before the headstand': 'gamepadFeedback',
     'headstand requires shadow/policy mode': 'gamepadKickInWalk',
-    'finish the headstand first': 'gamepadWaitAction',
+    'wait for IMU feedback before the one-leg show': 'gamepadFeedback',
+    'one-leg show requires shadow/policy mode': 'gamepadKickInWalk',
+    'finish the balance trick first': 'gamepadWaitAction',
     'wait for IMU feedback before roulade': 'gamepadFeedback',
     'STM32 feedback timed out; motion paused, holding last targets': 'gamepadBridge',
     'STM32 Bridge is reconnecting. 运动通信恢复中，请稍后重试。': 'gamepadBridge',

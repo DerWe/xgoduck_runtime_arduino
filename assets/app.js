@@ -75,7 +75,7 @@ function showFirstControlTip() {
 }
 showFirstControlTip();
 const actionLabels={
-  pick:['Pick','叼东西'],roulade:['Roulade','翻滚'],headstand:['Headstand','倒立'],sit:['Sit','坐下'],stand:['Stand','站起'],
+  pick:['Pick','叼东西'],roulade:['Roulade','翻滚'],headstand:['Headstand','倒立'],oneleg:['One-leg show','单脚表演'],sit:['Sit','坐下'],stand:['Stand','站起'],
   left_kick:['Left kick','左脚踢球'],right_kick:['Right kick','右脚踢球']
 };
 const modeLabels={
@@ -128,7 +128,14 @@ const serverMessages=new Map([
   ['stand up before switching to walk','请先站起，再切换到行走。'],
   ['stand up before switching roller mode','请先站起，再切换滑行模式。'],
   ['stand up before starting pick','请先站起，再叼东西。'],
-  ['finish the headstand first','请先结束倒立。'],
+  ['finish the balance trick first','请先结束倒立或单脚表演。'],
+  ['one-leg show only while standing upright with no other action','请站稳并等待其他动作结束后再开始单脚表演。'],
+  ['one-leg show requires shadow/policy mode','请先切换到仅推理或行走模式，再开始单脚表演。'],
+  ['turn off skating mode before running','请先关闭滑行模式，再开启奔跑模式。'],
+  ['stop running before starting another action','请先停止奔跑，再开始其他动作。'],
+  ['turn off skating mode before the one-leg show','请先关闭滑行模式，再开始单脚表演。'],
+  ['wait for IMU feedback before the one-leg show','请等待 IMU 反馈后再开始单脚表演。'],
+  ['no one-leg show is active','当前没有进行单脚表演。'],
   ['headstand only while standing upright with no other action','请站稳并等待其他动作结束后再倒立。'],
   ['headstand requires shadow/policy mode','请先切换到仅推理或行走模式，再倒立。'],
   ['turn off skating mode before the headstand','请先关闭滑行模式，再倒立。'],
@@ -196,7 +203,7 @@ const motionRanges={
 };
 function showPreparation(active){
   actionPreparing=!!active;
-  if(actionPreparing)for(const id of ['pick','roulade','headstand','sitstand','left_kick','right_kick','roller-mode'])$(id).disabled=true;
+  if(actionPreparing)for(const id of ['pick','roulade','headstand','oneleg','sitstand','left_kick','right_kick','roller-mode'])$(id).disabled=true;
 }
 async function post(path, body){const r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const x=await r.json();if(!r.ok)throw new Error(typeof x.detail==='string'&&x.detail?x.detail:'Request failed.');if(x.preparing)showPreparation(true);return x;}
 function showError(e){setText('message',()=>requestErrorText(e));}
@@ -235,20 +242,34 @@ $('roller-mode').onchange=async()=>{
   catch(e){showRoller(!enabled);showError(e);}
   finally{rollerBusy=false;$('roller-mode').disabled=false;}
 };
+function showRun(run){
+  $('run-mode').checked=run.enabled;setText('run-state',()=>toggleLabel(run.enabled));
+  $('run-warning').hidden=!run.enabled;
+}
+let runBusy=false;
+$('run-mode').onchange=async()=>{
+  if(runBusy)return;
+  const enabled=$('run-mode').checked;runBusy=true;
+  try{const r=await post('run',{enabled});showRun(r);setText('message',()=>r.enabled?t('Run mode on','奔跑模式已开启'):t('Run mode off','奔跑模式已关闭'));}
+  catch(e){showRun({enabled:!enabled});showError(e);}
+  finally{runBusy=false;}
+};
 $('pick').onclick=async()=>{try{await post('pick',{});setText('message',()=>t(...actionLabels.pick));}catch(e){showError(e);}};
 $('roulade').onclick=async()=>{try{await post('roulade',{});setText('message',()=>t(...actionLabels.roulade));}catch(e){showError(e);}};
-let headstandPhase='idle';
-$('headstand').onclick=async()=>{
+// Headstand and one-leg show: one press starts, the next one ends.
+const balanceTricks={headstand:['End headstand','结束倒立'],oneleg:['End one-leg show','结束单脚表演']};
+const balancePhase={headstand:'idle',oneleg:'idle'};
+for(const id of Object.keys(balanceTricks))$(id).onclick=async()=>{
   try{
-    await post('headstand',{action:headstandPhase==='idle'?'up':'down'});
-    setText('message',()=>t(...actionLabels.headstand));
+    await post(id,{action:balancePhase[id]==='idle'?'up':'down'});
+    setText('message',()=>t(...actionLabels[id]));
   }catch(e){showError(e);}
 };
-function showHeadstand(state,ready){
-  headstandPhase=state?.phase||'idle';
-  const active=headstandPhase!=='idle';
-  setText('headstand',()=>active?t('End headstand','结束倒立'):t(...actionLabels.headstand));
-  $('headstand').disabled=!state||(active?headstandPhase==='down':!ready||rollerEnabled);
+function showBalanceTrick(id,states,ready){
+  const state=states[id],phase=balancePhase[id]=state?.phase||'idle',active=phase!=='idle';
+  const other=Object.keys(balanceTricks).some(k=>k!==id&&states[k]?.active);
+  setText(id,()=>active?t(...balanceTricks[id]):t(...actionLabels[id]));
+  $(id).disabled=!state||other||(active?phase==='down':!ready||rollerEnabled);
   if(active){
     document.querySelectorAll('[data-mode="hold"],[data-mode="policy"]').forEach(b=>b.disabled=true);
     for(const id of ['pick','roulade','sitstand','left_kick','right_kick','roller-mode'])$(id).disabled=true;
@@ -480,7 +501,7 @@ function updateControlsForImuCalibration(){
   document.querySelector('[data-mode="shadow"]').disabled=imuCalibrationActive;
   if(imuCalibrationActive){
     document.querySelectorAll('[data-mode]').forEach(b=>b.disabled=true);
-    for(const id of ['pick','roulade','headstand','sitstand','left_kick','right_kick','roller-mode'])$(id).disabled=true;
+    for(const id of ['pick','roulade','headstand','oneleg','sitstand','left_kick','right_kick','roller-mode'])$(id).disabled=true;
   }
 }
 function keyCommand(){updateMotion();sendCommand();}
@@ -535,6 +556,7 @@ imuReady=!!s.imu_ok&&s.feedback_age_ms!=null&&s.feedback_age_ms<150;
 updateStartupChecks(s);
 document.querySelectorAll('[data-mode="hold"],[data-mode="policy"]').forEach(b=>b.disabled=!s.control_ready);
 if(s.roller&&!rollerBusy)showRoller(s.roller.enabled);
+if(s.run&&!runBusy){showRun(s.run);$('run-mode').disabled=rollerEnabled;}
 if(!rollerBusy)showActionSettings(s.deployment);
 imuFilters.forEach(([id,key])=>{if(document.activeElement!==$(id)){$(id).value=s.deployment[key];$(id+'-value').textContent=(+$(id).value).toFixed(2);}});
 const recovery=s.recovery, pick=s.pick, roulade=s.roulade, sitstand=s.sitstand, rightKick=s.right_kick;
@@ -550,12 +572,14 @@ const upright=(s.mode==='shadow'||s.mode==='policy')&&recovery&&recovery.active&
 $('pick').disabled=actionPreparing||sitActive||kickRunning||!upright||(pick&&pick.active)||(roulade&&roulade.active);
 $('roulade').disabled=$('pick').disabled;
 for(const side of ['left','right'])$(side+'_kick').disabled=kickBusy||!s[side+'_kick']||!s.control_ready||$('pick').disabled;
-showHeadstand(s.headstand,!!s.control_ready&&!$('pick').disabled);
+const balanceReady=!!s.control_ready&&!$('pick').disabled;
+for(const id of Object.keys(balanceTricks))showBalanceTrick(id,s,balanceReady);
+const balancing=Object.keys(balanceTricks).find(id=>s[id]?.active);
 if(recovery){
   const phaseLabel=()=>{
     const preparingLabel=t(...(actionLabels[s.action_preparation?.action]||['action','动作']));
     return s.action_preparation?.active?t(`Preparing ${preparingLabel}`,`准备${preparingLabel}`)
-      :s.headstand?.active?(headstandPhase==='up'?t(`Headstand ${Math.round(s.headstand.balancing_s||0)} s`,`倒立 ${Math.round(s.headstand.balancing_s||0)} 秒`):t('Returning to standing','正在站回'))
+      :balancing?(balancePhase[balancing]==='up'?t(`${actionLabels[balancing][0]} ${Math.round(s[balancing].balancing_s||0)} s`,`${actionLabels[balancing][1]} ${Math.round(s[balancing].balancing_s||0)} 秒`):t('Returning to standing','正在站回'))
       :kickRunning?t(...actionLabels[kick.side==='left'?'left_kick':'right_kick'])
       :sitActive?(sitstand.phase==='sit'?t('Sitting','坐姿'):t('Standing up','正在站起'))
       :roulade?.active?t(...actionLabels.roulade)
@@ -565,7 +589,7 @@ if(recovery){
   setText('recovery-phase',()=>recovery.active?phaseLabel():t('idle','待机'));
   setText('active-model',()=>recovery.active?phaseLabel():'—');
   $('tilt-angle').textContent=recovery.angle_deg==null?'—':recovery.angle_deg.toFixed(1)+'°';
-  const walking=recovery.phase==='walk'&&!actionPreparing&&!s.headstand?.active&&!kickRunning&&!sitActive&&!roulade?.active&&!pick?.active;
+  const walking=recovery.phase==='walk'&&!actionPreparing&&!balancing&&!kickRunning&&!sitActive&&!roulade?.active&&!pick?.active;
   setText('recovery-timer',()=>!recovery.active?t('Stopped','已停止'):walking?t('Ready','就绪'):phaseLabel());
 }
 updateControlsForImuCalibration();

@@ -174,6 +174,10 @@ def filtering(body: dict):
         return {'leg':leg,'head':head}
     except (TypeError, ValueError) as exc: raise HTTPException(400, str(exc))
 
+def run_mode(body: dict):
+    try: return access.web_run(body['enabled'])
+    except (KeyError, TypeError, ValueError) as exc: raise HTTPException(400, str(exc))
+
 def roller(body: dict):
     try: return access.web_roller(body['enabled'])
     except (KeyError, TypeError, ValueError) as exc: raise HTTPException(400, str(exc))
@@ -208,6 +212,10 @@ def sitstand(body: dict):
 
 def headstand(body: dict):
     try: return access.web_headstand(**body)
+    except (TypeError, ValueError) as exc: raise HTTPException(400, str(exc))
+
+def one_leg(body: dict):
+    try: return access.web_oneleg(**body)
     except (TypeError, ValueError) as exc: raise HTTPException(400, str(exc))
 
 def right_kick(_body: dict = None):
@@ -299,6 +307,7 @@ ui.expose_api('POST', '/api/command', command)
 ui.expose_api('POST', '/api/cockpit/motion', cockpit_motion)
 ui.expose_api('POST', '/api/filter', filtering)
 ui.expose_api('POST', '/api/roller', roller)
+ui.expose_api('POST', '/api/run', run_mode)
 ui.expose_api('POST', '/api/imu-filter', imu_filtering)
 ui.expose_api('POST', '/api/imu-calibration', imu_calibration)
 ui.expose_api('POST', '/api/action-scale', action_scale)
@@ -307,6 +316,7 @@ ui.expose_api('POST', '/api/roulade', roulade)
 ui.expose_api('GET', '/api/roulade-timing', controller.roulade_timing)
 ui.expose_api('POST', '/api/sitstand', sitstand)
 ui.expose_api('POST', '/api/headstand', headstand)
+ui.expose_api('POST', '/api/oneleg', one_leg)
 ui.expose_api('POST', '/api/right_kick', right_kick)
 ui.expose_api('POST', '/api/left_kick', left_kick)
 ui.expose_api('POST', '/api/cal/enter', cal_enter)

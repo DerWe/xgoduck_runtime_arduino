@@ -4,6 +4,10 @@
 
 - Added a headstand: from standing onto the head, balancing, and back to standing. Available on the control page, in the mobile cockpit, as a gamepad binding and through `/api/headstand`. It works like Sit: one press goes up, the next comes back. Walk only takes over when the feet are in place. See [headstand.md](headstand.md).
 - 新增倒立动作：从站立进入倒立并保持平衡，再回到站立。可在控制页、手机驾驶舱、手柄绑定或 `/api/headstand` 中使用。操作与坐下相同：按一次倒立，再按一次站回；双脚站位正确后才切换到行走模型。说明见 [headstand.md](headstand.md)。
+- Added a one-leg show: the duck balances on one foot, stretches the free leg back, kicks and tucks it in, then changes legs. Same controls as the headstand, or `/api/oneleg`. **Locked until its model is retrained.** See [oneleg.md](oneleg.md).
+- 新增单脚表演：小鸭单脚站立，把另一条腿向后伸展、踢动并收回，然后换腿。操作方式与倒立相同，也可使用 `/api/oneleg`。**模型重新训练前暂时锁定。**说明见 [oneleg.md](oneleg.md)。
+- Added run mode (experimental): with the switch on, the forward stick makes the duck run at up to 0.6 m/s. Off after every start. Simulation-tested only. **Locked until its model is retrained.** See [run.md](run.md).
+- 新增奔跑模式（实验性）：开启后，前推摇杆即可奔跑，最高 0.6 m/s。每次启动后默认关闭，目前仅经过仿真测试。**模型重新训练前暂时锁定。**说明见 [run.md](run.md)。
 
 ## 0.3.10 · 2026-12-08
 

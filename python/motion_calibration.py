@@ -146,6 +146,15 @@ class AppController(Controller):
                     raise ValueError(self._center_message())
             return super().set_headstand(action, *args, **kwargs)
 
+    def set_oneleg(self, action, *args, **kwargs):
+        with self.lock:
+            if action == 'up':
+                if self._imu_load_failed:
+                    raise ValueError(IMU_LOAD_ERROR)
+                if self._needs_centering:
+                    raise ValueError(self._center_message())
+            return super().set_oneleg(action, *args, **kwargs)
+
     def _remember_centers(self, ids):
         centered = self._centered_ids.union(ids)
         self._center_path.parent.mkdir(parents=True, exist_ok=True)
@@ -215,6 +224,11 @@ class AppController(Controller):
         self.walk_policy = GuardedWalkingPolicy(self.walk_policy, guard)
         self.roller_policy = GuardedWalkingPolicy(self.roller_policy, guard)
         self.policy = self.roller_policy if self.roller_mode else self.walk_policy
+
+    def _run_limit(self, speed):
+        if self.forward_avoidance is None:
+            return speed
+        return self.forward_avoidance.limit([speed, 0., 0.])[0]  # Before the ramp, so it brakes smoothly.
 
     def _stop_forward_locked(self, decision):
         self.forward_avoidance.stopped(self.twist[0], self.input_source, decision)
